@@ -22,6 +22,8 @@ export type WeaponAudioKind =
   | 'sniper_rail'
   | 'katana_slash'
   | 'citizen_blaster'
+  | 'tank_cannon'
+  | 'monster_crush'
   | 'energy_bolt';
 
 export interface FormantBand {
@@ -370,6 +372,48 @@ export function getWeaponLayerSpec(kind: WeaponAudioKind): WeaponLayerSpec {
         driveAmount: 46,
         echoMix: 0.32,
         tailDur: 0.58,
+      };
+    case 'tank_cannon':
+      return {
+        subStartHz: 155,
+        subEndHz: 22,
+        subDur: 0.62,
+        subGain: 0.98,
+        crackType: 'bandpass',
+        crackFreq: 980,
+        crackEndFreq: 160,
+        crackQ: 0.75,
+        crackDur: 0.42,
+        crackGain: 0.85,
+        bodyWave: 'triangle',
+        bodyStartHz: 150,
+        bodyEndHz: 26,
+        bodyDur: 0.48,
+        bodyGain: 0.58,
+        driveAmount: 50,
+        echoMix: 0.36,
+        tailDur: 0.64,
+      };
+    case 'monster_crush':
+      return {
+        subStartHz: 120,
+        subEndHz: 24,
+        subDur: 0.58,
+        subGain: 0.94,
+        crackType: 'lowpass',
+        crackFreq: 680,
+        crackEndFreq: 120,
+        crackQ: 1.0,
+        crackDur: 0.38,
+        crackGain: 0.68,
+        bodyWave: 'sine',
+        bodyStartHz: 110,
+        bodyEndHz: 28,
+        bodyDur: 0.48,
+        bodyGain: 0.52,
+        driveAmount: 36,
+        echoMix: 0.28,
+        tailDur: 0.55,
       };
     case 'lava_breath':
       return {

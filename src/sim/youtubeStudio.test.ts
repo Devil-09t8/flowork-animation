@@ -3,6 +3,7 @@ import test from 'node:test';
 import {
   THUMBNAIL_THEMES,
   formatMetadataTextFile,
+  generateVsMetadata,
   generateYouTubeMetadata,
   getThumbnailTheme,
 } from './youtubeStudio.ts';
@@ -60,4 +61,13 @@ test('formatMetadataTextFile outputs all copyable sections cleanly', () => {
 test('thumbnail themes lookup falls back cleanly', () => {
   assert.equal(THUMBNAIL_THEMES.length, 4);
   assert.equal(getThumbnailTheme('neon').id, 'neon');
+});
+
+test('generateVsMetadata creates dramatic VS Split titles and tags', () => {
+  const vsId = generateVsMetadata('Ninja Katana', 'Monster Raksasa', 'id', '9:16', 'Flow Battle');
+  assert.ok(vsId.title.includes('NINJA KATANA VS MONSTER RAKSASA'));
+  assert.equal(vsId.thumbnailBadge, 'EPIC BATTLE');
+  assert.equal(vsId.thumbnailHeadline, 'NINJA KATANA VS MONSTER RAKSASA!');
+  assert.ok(vsId.hashtags.includes('#Shorts'));
+  assert.ok(vsId.tags.some((t) => t.includes('vs')));
 });

@@ -1415,3 +1415,11 @@ export function formatCountdownSec(sec: number): string {
   return `${String(mm).padStart(2, '0')}:${String(ss).padStart(2, '0')}`;
 }
 
+/** Triggers once when a Boss or Monster Raksasa drops to <= 50% HP in battle. */
+export function shouldBossSummonMinions(
+  hp: number,
+  alreadySummoned: boolean,
+  isBossOrMonster: boolean,
+): boolean {
+  return isBossOrMonster && !alreadySummoned && hp > 0 && hp <= 0.5;
+}

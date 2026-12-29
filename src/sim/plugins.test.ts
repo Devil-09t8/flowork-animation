@@ -11,9 +11,9 @@ import {
 import { ASSET_CATALOG, MAP_PRESETS } from './catalog.ts';
 import { KIDS_LIVE_PRESETS } from './kidsPresets.ts';
 
-test('src/objects registry auto-discovers all 54 self-contained object plugins', () => {
-  assert.equal(OBJECT_PLUGINS.length, 54);
-  assert.equal(OBJECT_PLUGIN_MAP.size, 54);
+test('src/objects registry auto-discovers all 56 self-contained object plugins', () => {
+  assert.equal(OBJECT_PLUGINS.length, 56);
+  assert.equal(OBJECT_PLUGIN_MAP.size, 56);
   assert.equal(ASSET_CATALOG.length, OBJECT_PLUGINS.length);
 
   const ids = new Set<string>();
@@ -28,6 +28,8 @@ test('src/objects registry auto-discovers all 54 self-contained object plugins',
   assert.ok(OBJECT_PLUGIN_MAP.has('monster_titan'));
   assert.ok(OBJECT_PLUGIN_MAP.has('gank_motor'));
   assert.ok(OBJECT_PLUGIN_MAP.has('ninja_unit'));
+  assert.ok(OBJECT_PLUGIN_MAP.has('tank_mini'));
+  assert.ok(OBJECT_PLUGIN_MAP.has('monster_truck'));
 });
 
 test('src/maps registry auto-discovers 17 standard maps and 4 kids live maps', () => {

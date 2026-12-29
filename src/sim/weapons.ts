@@ -20,7 +20,9 @@ export type WeaponArchetype =
   | 'sniper_rail'
   | 'energy_bolt'
   | 'katana_slash'
-  | 'citizen_blaster';
+  | 'citizen_blaster'
+  | 'tank_cannon'
+  | 'monster_crush';
 
 export interface WeaponSpec {
   assetId: string;
@@ -445,6 +447,46 @@ export const VEHICLE_WEAPONS: Record<string, WeaponSpec> = {
     muzzleOffsetForward: 1.35,
     mode: 'projectile',
     effectKind: 'electric',
+  },
+  tank_mini: {
+    assetId: 'tank_mini',
+    vehicleName: 'Tank Mini',
+    weaponId: 'tank_cannon',
+    weaponName: 'Meriam Tank Heavy',
+    shortDesc: 'Peluru meriam lapis baja berat berdaya ledak tinggi & dorongan dahsyat.',
+    hotkey: WEAPON_HOTKEY,
+    cooldownSec: 0.95,
+    speed: 62,
+    gravity: 6.5,
+    damage: 0.78,
+    knockback: 38,
+    blastRadius: 8.8,
+    ttlSec: 3.1,
+    color: '#f97316',
+    muzzleOffsetY: 1.48,
+    muzzleOffsetForward: 3.9,
+    mode: 'projectile',
+    effectKind: 'fire',
+  },
+  monster_truck: {
+    assetId: 'monster_truck',
+    vehicleName: 'Truk Monster',
+    weaponId: 'monster_crush',
+    weaponName: 'Hentak Monster',
+    shortDesc: 'Gelombang kejut roda raksasa radius lebar yang mementalkan semua musuh.',
+    hotkey: WEAPON_HOTKEY,
+    cooldownSec: 1.35,
+    speed: 0,
+    gravity: 0,
+    damage: 0.56,
+    knockback: 42,
+    blastRadius: 14.5,
+    ttlSec: 0.62,
+    color: '#f59e0b',
+    muzzleOffsetY: 0.9,
+    muzzleOffsetForward: 0,
+    mode: 'radial_wave',
+    effectKind: 'sonic',
   },
 };
 

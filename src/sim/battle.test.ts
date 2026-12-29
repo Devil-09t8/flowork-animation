@@ -41,6 +41,7 @@ import {
   isNinjaAsset,
   isRobloxCharacter,
   nextNinjaComboStep,
+  shouldBossSummonMinions,
   shouldNinjaLeap,
   pickAutoDirectorPreset,
   pickBattleTarget,
@@ -632,4 +633,13 @@ test('RoboCop Cyber (robot_unit) and Superhero Petir (citizen) are active battle
   assert.equal(monsterPick?.id, 'robo_1');
   const heroPick = pickBattleTarget(superhero, [superhero, robocop], DEFAULT_BATTLE_SETTINGS, 2.3, null, 106, true);
   assert.equal(heroPick?.id, 'robo_1');
+});
+
+test('shouldBossSummonMinions triggers once when a boss drops to <= 50% HP', () => {
+  assert.equal(shouldBossSummonMinions(0.85, false, true), false);
+  assert.equal(shouldBossSummonMinions(0.5, false, true), true);
+  assert.equal(shouldBossSummonMinions(0.32, false, true), true);
+  assert.equal(shouldBossSummonMinions(0.32, true, true), false);
+  assert.equal(shouldBossSummonMinions(0, false, true), false);
+  assert.equal(shouldBossSummonMinions(0.4, false, false), false);
 });

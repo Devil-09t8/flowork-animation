@@ -285,6 +285,12 @@ export function createWeaponVisualSystem(scene: THREE.Scene): WeaponVisualSystem
       p.mat.color.set('#1f2937');
       p.mat.emissive.set('#f97316');
       p.mat.emissiveIntensity = 1.15;
+    } else if (spec.weaponId === 'tank_cannon') {
+      p.mesh.geometry = sphereGeo;
+      p.mesh.scale.setScalar(1.38);
+      p.mat.color.set('#fde047');
+      p.mat.emissive.set('#f97316');
+      p.mat.emissiveIntensity = 2.4;
     } else if (spec.weaponId === 'bazoka_blok') {
       p.mesh.geometry = missileGeo;
       p.mesh.scale.setScalar(1.52);

@@ -299,6 +299,113 @@ export interface ThumbnailRenderOptions {
   channelName?: string;
   showChannel?: boolean;
   themeId: ThumbnailThemeId;
+  layoutMode?: 'single' | 'vs';
+  leftLabel?: string;
+  rightLabel?: string;
+  rightImage?: CanvasImageSource | null;
+  rightW?: number;
+  rightH?: number;
+}
+
+export function generateVsMetadata(
+  leftName: string,
+  rightName: string,
+  lang: GlobalLangCode,
+  aspect: '16:9' | '9:16',
+  channelName = 'FLOW KIDS TV',
+): YouTubeMetadata {
+  const left = (leftName || 'HERO').trim().toUpperCase().slice(0, 16);
+  const right = (rightName || 'MONSTER').trim().toUpperCase().slice(0, 16);
+  const isShorts = aspect === '9:16';
+  const kw = makeBaseKeywords(lang);
+  const headline = `${left} VS ${right}!`;
+  const title =
+    lang === 'id'
+      ? `⚡ ${left} VS ${right}! Pertarungan Epik 3D Siapa Menang?${isShorts ? ' #Shorts' : ''}`
+      : `⚡ ${left} VS ${right}! Epic 3D Battle — Who Wins?${isShorts ? ' #Shorts' : ''}`;
+  const description =
+    lang === 'id'
+      ? `Pertarungan seru ${left} melawan ${right} dengan efek ledakan, laser, dan aksi cepat 3D! Tulis jagoan kamu di komentar!\n\nChannel: ${channelName}\n${kw.hashtags.join(' ')}`
+      : `Watch the epic showdown between ${left} and ${right} with explosive 3D action! Comment who wins!\n\nChannel: ${channelName}\n${kw.hashtags.join(' ')}`;
+  return {
+    title: title.slice(0, 100),
+    description,
+    tags: Array.from(new Set([left.toLowerCase(), right.toLowerCase(), `${left.toLowerCase()} vs ${right.toLowerCase()}`, ...kw.kidsTags])).slice(0, 15),
+    hashtags: isShorts ? Array.from(new Set(['#Shorts', '#Battle3D', ...kw.hashtags])).slice(0, 5) : kw.hashtags.slice(0, 5),
+    thumbnailHeadline: headline,
+    thumbnailBadge: 'EPIC BATTLE',
+    lang,
+  };
+}
+
+function drawCoverImage(
+  ctx: CanvasRenderingContext2D,
+  img: CanvasImageSource | null | undefined,
+  srcW: number,
+  srcH: number,
+  dx: number,
+  dy: number,
+  dw: number,
+  dh: number,
+  fallbackA: string,
+  fallbackB: string,
+): void {
+  if (img && srcW > 0 && srcH > 0) {
+    const srcRatio = srcW / srcH;
+    const dstRatio = dw / dh;
+    let sx = 0;
+    let sy = 0;
+    let sw = srcW;
+    let sh = srcH;
+    if (srcRatio > dstRatio) {
+      sw = srcH * dstRatio;
+      sx = (srcW - sw) * 0.5;
+    } else {
+      sh = srcW / dstRatio;
+      sy = (srcH - sh) * 0.5;
+    }
+    ctx.drawImage(img, sx, sy, sw, sh, dx, dy, dw, dh);
+  } else {
+    const bg = ctx.createLinearGradient(dx, dy, dx + dw, dy + dh);
+    bg.addColorStop(0, fallbackA);
+    bg.addColorStop(1, fallbackB);
+    ctx.fillStyle = bg;
+    ctx.fillRect(dx, dy, dw, dh);
+  }
+}
+
+function drawLightningSeam(
+  ctx: CanvasRenderingContext2D,
+  xTop: number,
+  xBot: number,
+  h: number,
+  scale: number,
+): void {
+  const segs = 12;
+  const pts: { x: number; y: number }[] = [];
+  for (let i = 0; i <= segs; i++) {
+    const t = i / segs;
+    const baseX = xTop + (xBot - xTop) * t;
+    const jitter = i === 0 || i === segs ? 0 : Math.sin(i * 2.7) * 26 * scale;
+    pts.push({ x: baseX + jitter, y: h * t });
+  }
+  ctx.save();
+  ctx.lineJoin = 'round';
+  ctx.lineCap = 'round';
+  // Outer electric gold/cyan glow
+  ctx.beginPath();
+  pts.forEach((p, i) => (i === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
+  ctx.strokeStyle = 'rgba(250, 204, 21, 0.9)';
+  ctx.lineWidth = 22 * scale;
+  ctx.shadowColor = '#facc15';
+  ctx.shadowBlur = 32 * scale;
+  ctx.stroke();
+  // Inner blinding white core
+  ctx.shadowBlur = 0;
+  ctx.strokeStyle = '#ffffff';
+  ctx.lineWidth = 8 * scale;
+  ctx.stroke();
+  ctx.restore();
 }
 
 function drawStar(
@@ -356,8 +463,8 @@ function wrapHeadline(
 }
 
 /**
- * Renders a vibrant, high-contrast YouTube Kids thumbnail directly onto a 2D canvas.
- * Supports both 16:9 (1280×720) and 9:16 Shorts (1080×1920).
+ * Renders a vibrant, high-contrast YouTube thumbnail directly onto a 2D canvas.
+ * Supports classic single-frame mode AND 1-click VS Split Battle mode across 16:9 and 9:16.
  */
 export function drawYouTubeThumbnail(
   ctx: CanvasRenderingContext2D,
@@ -371,64 +478,158 @@ export function drawYouTubeThumbnail(
   const theme = getThumbnailTheme(opts.themeId);
   const isPortrait = opts.aspect === '9:16' || h > w;
   const s = isPortrait ? w / 1080 : w / 1280;
+  const isVs = opts.layoutMode === 'vs';
 
   ctx.clearRect(0, 0, w, h);
 
-  // 1. Background image (cover-crop so zero distortion) or playful gradient fallback
-  if (sourceImage && sourceW > 0 && sourceH > 0) {
-    const srcRatio = sourceW / sourceH;
-    const dstRatio = w / h;
-    let sx = 0;
-    let sy = 0;
-    let sw = sourceW;
-    let sh = sourceH;
-    if (srcRatio > dstRatio) {
-      sw = sourceH * dstRatio;
-      sx = (sourceW - sw) * 0.5;
-    } else {
-      sh = sourceW / dstRatio;
-      sy = (sourceH - sh) * 0.5;
-    }
-    ctx.drawImage(sourceImage, sx, sy, sw, sh, 0, 0, w, h);
-  } else {
-    const bg = ctx.createLinearGradient(0, 0, w, h);
-    bg.addColorStop(0, '#0ea5e9');
-    bg.addColorStop(0.55, '#6366f1');
-    bg.addColorStop(1, '#ec4899');
-    ctx.fillStyle = bg;
+  if (isVs) {
+    const slant = Math.round((isPortrait ? 55 : 95) * s);
+    const xTop = w * 0.5 + slant;
+    const xBot = w * 0.5 - slant;
+
+    // Left fighter panel (Electric Blue side)
+    ctx.save();
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(xTop, 0);
+    ctx.lineTo(xBot, h);
+    ctx.lineTo(0, h);
+    ctx.closePath();
+    ctx.clip();
+    drawCoverImage(ctx, sourceImage, sourceW, sourceH, 0, 0, w * 0.62, h, '#0284c7', '#1e3a8a');
+    const blueTint = ctx.createLinearGradient(0, 0, w * 0.55, h);
+    blueTint.addColorStop(0, 'rgba(14, 165, 233, 0.28)');
+    blueTint.addColorStop(1, 'rgba(15, 23, 42, 0.48)');
+    ctx.fillStyle = blueTint;
     ctx.fillRect(0, 0, w, h);
+    ctx.restore();
+
+    // Right fighter panel (Fiery Red side)
+    const rightImg = opts.rightImage ?? sourceImage;
+    const rightW = opts.rightImage ? (opts.rightW ?? sourceW) : sourceW;
+    const rightH = opts.rightImage ? (opts.rightH ?? sourceH) : sourceH;
+    ctx.save();
+    ctx.beginPath();
+    ctx.moveTo(xTop, 0);
+    ctx.lineTo(w, 0);
+    ctx.lineTo(w, h);
+    ctx.lineTo(xBot, h);
+    ctx.closePath();
+    ctx.clip();
+    drawCoverImage(ctx, rightImg, rightW, rightH, w * 0.38, 0, w * 0.62, h, '#dc2626', '#7f1d1d');
+    const redTint = ctx.createLinearGradient(w * 0.45, 0, w, h);
+    redTint.addColorStop(0, 'rgba(239, 68, 68, 0.26)');
+    redTint.addColorStop(1, 'rgba(69, 10, 10, 0.52)');
+    ctx.fillStyle = redTint;
+    ctx.fillRect(0, 0, w, h);
+    ctx.restore();
+
+    // Lightning seam across the split
+    drawLightningSeam(ctx, xTop, xBot, h, s);
+
+    // Center glowing VS emblem
+    const vsCx = w * 0.5;
+    const vsCy = h * 0.47;
+    const vsR = Math.round((isPortrait ? 112 : 98) * s);
+    ctx.save();
+    ctx.shadowColor = 'rgba(250, 204, 21, 0.9)';
+    ctx.shadowBlur = 34 * s;
+    const vsGrad = ctx.createRadialGradient(vsCx, vsCy, vsR * 0.15, vsCx, vsCy, vsR);
+    vsGrad.addColorStop(0, '#fde047');
+    vsGrad.addColorStop(0.65, '#f97316');
+    vsGrad.addColorStop(1, '#991b1b');
+    ctx.fillStyle = vsGrad;
+    ctx.beginPath();
+    ctx.arc(vsCx, vsCy, vsR, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.shadowBlur = 0;
+    ctx.lineWidth = Math.round(10 * s);
+    ctx.strokeStyle = '#ffffff';
+    ctx.stroke();
+
+    const vsFont = Math.round((isPortrait ? 102 : 92) * s);
+    ctx.font = `900 italic ${vsFont}px "Plus Jakarta Sans", "Arial Black", sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.lineWidth = Math.round(16 * s);
+    ctx.strokeStyle = '#0f172a';
+    ctx.strokeText('VS', vsCx, vsCy + 4 * s);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillText('VS', vsCx, vsCy + 4 * s);
+    ctx.restore();
+
+    // Fighter name banners (top-left blue / top-right red)
+    const drawSideTag = (label: string, alignRight: boolean, bg: string) => {
+      const txt = (label || (alignRight ? 'MONSTER' : 'HERO')).trim().toUpperCase().slice(0, 14);
+      const tFont = Math.round((isPortrait ? 38 : 34) * s);
+      ctx.save();
+      ctx.font = `900 ${tFont}px "Plus Jakarta Sans", "Arial Black", sans-serif`;
+      const padX = Math.round(28 * s);
+      const tW = Math.min(w * 0.42, ctx.measureText(txt).width + padX * 2);
+      const tH = tFont + Math.round(22 * s);
+      const tX = alignRight ? w - tW - Math.round(46 * s) : Math.round(46 * s);
+      const tY = Math.round((isPortrait ? 190 : 122) * s);
+      ctx.fillStyle = bg;
+      ctx.shadowColor = 'rgba(0,0,0,0.5)';
+      ctx.shadowBlur = 16 * s;
+      ctx.beginPath();
+      ctx.roundRect(tX, tY, tW, tH, Math.round(14 * s));
+      ctx.fill();
+      ctx.shadowBlur = 0;
+      ctx.lineWidth = Math.round(5 * s);
+      ctx.strokeStyle = '#ffffff';
+      ctx.stroke();
+      ctx.fillStyle = '#ffffff';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(txt, tX + tW / 2, tY + tH / 2 + 1, tW - padX);
+      ctx.restore();
+    };
+    drawSideTag(opts.leftLabel || 'HERO', false, '#0284c7');
+    drawSideTag(opts.rightLabel || 'MONSTER', true, '#dc2626');
+  } else {
+    // 1. Background image (cover-crop so zero distortion) or playful gradient fallback
+    drawCoverImage(ctx, sourceImage, sourceW, sourceH, 0, 0, w, h, '#0ea5e9', '#ec4899');
   }
 
   // 2. Subtle top & bottom gradient scrims so headline & badge pop crisply
   const bottomScrim = ctx.createLinearGradient(0, h * 0.48, 0, h);
   bottomScrim.addColorStop(0, 'rgba(2, 6, 23, 0)');
-  bottomScrim.addColorStop(1, 'rgba(2, 6, 23, 0.82)');
+  bottomScrim.addColorStop(1, 'rgba(2, 6, 23, 0.85)');
   ctx.fillStyle = bottomScrim;
   ctx.fillRect(0, h * 0.48, w, h * 0.52);
 
   const topScrim = ctx.createLinearGradient(0, 0, 0, h * 0.25);
-  topScrim.addColorStop(0, 'rgba(2, 6, 23, 0.45)');
+  topScrim.addColorStop(0, 'rgba(2, 6, 23, 0.48)');
   topScrim.addColorStop(1, 'rgba(2, 6, 23, 0)');
   ctx.fillStyle = topScrim;
   ctx.fillRect(0, 0, w, h * 0.25);
 
-  // 3. Vibrant rounded border frame
+  // 3. Vibrant rounded border frame (red-vs-blue automatically in VS mode)
   const borderW = Math.round(22 * s);
   const frameGrad = ctx.createLinearGradient(0, 0, w, h);
-  frameGrad.addColorStop(0, theme.frameA);
-  frameGrad.addColorStop(1, theme.frameB);
+  if (isVs) {
+    frameGrad.addColorStop(0, '#38bdf8');
+    frameGrad.addColorStop(0.5, '#facc15');
+    frameGrad.addColorStop(1, '#ef4444');
+  } else {
+    frameGrad.addColorStop(0, theme.frameA);
+    frameGrad.addColorStop(1, theme.frameB);
+  }
   ctx.save();
   ctx.lineWidth = borderW;
   ctx.strokeStyle = frameGrad;
   ctx.strokeRect(borderW / 2, borderW / 2, w - borderW, h - borderW);
   ctx.restore();
 
-  // 4. Playful corner stars
-  drawStar(ctx, w - Math.round(96 * s), Math.round(96 * s), Math.round(44 * s), Math.round(20 * s), '#facc15');
-  drawStar(ctx, Math.round(88 * s), h - Math.round(isPortrait ? 380 * s : 230 * s), Math.round(28 * s), Math.round(13 * s), '#f472b6');
+  // 4. Playful corner stars (single kids mode only; keep VS Split razor-clean)
+  if (!isVs) {
+    drawStar(ctx, w - Math.round(96 * s), Math.round(96 * s), Math.round(44 * s), Math.round(20 * s), '#facc15');
+    drawStar(ctx, Math.round(88 * s), h - Math.round(isPortrait ? 380 * s : 230 * s), Math.round(28 * s), Math.round(13 * s), '#f472b6');
+  }
 
   // 5. Top-left Badge Pill
-  const badgeText = (opts.badge || 'ABC · 123').trim().toUpperCase();
+  const badgeText = (opts.badge || (isVs ? 'EPIC BATTLE' : 'ABC · 123')).trim().toUpperCase();
   const badgeFont = Math.round((isPortrait ? 44 : 38) * s);
   ctx.save();
   ctx.font = `900 ${badgeFont}px "Plus Jakarta Sans", "Arial Black", sans-serif`;
@@ -440,7 +641,7 @@ export function drawYouTubeThumbnail(
   const bY = Math.round((isPortrait ? 90 : 48) * s);
   ctx.shadowColor = 'rgba(0,0,0,0.45)';
   ctx.shadowBlur = Math.round(18 * s);
-  ctx.fillStyle = theme.badgeBg;
+  ctx.fillStyle = isVs ? '#facc15' : theme.badgeBg;
   ctx.beginPath();
   ctx.roundRect(bX, bY, bW, bH, Math.round(24 * s));
   ctx.fill();
@@ -448,14 +649,14 @@ export function drawYouTubeThumbnail(
   ctx.lineWidth = Math.round(6 * s);
   ctx.strokeStyle = '#ffffff';
   ctx.stroke();
-  ctx.fillStyle = theme.badgeText;
+  ctx.fillStyle = isVs ? '#0f172a' : theme.badgeText;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.fillText(badgeText, bX + bW / 2, bY + bH / 2 + 2, bW - bPadX);
   ctx.restore();
 
-  // 6. Optional Channel Brand Stamp (top-right inside star area)
-  if (opts.showChannel && opts.channelName?.trim()) {
+  // 6. Optional Channel Brand Stamp
+  if (opts.showChannel && opts.channelName?.trim() && !isVs) {
     const chText = opts.channelName.trim().toUpperCase();
     const chFont = Math.round((isPortrait ? 30 : 24) * s);
     ctx.save();
@@ -477,7 +678,7 @@ export function drawYouTubeThumbnail(
   }
 
   // 7. Giant Outlined Headline (bottom center)
-  const headline = (opts.headline || 'TRUCKS & ABC!').trim().toUpperCase();
+  const headline = (opts.headline || (isVs ? 'HERO VS MONSTER!' : 'TRUCKS & ABC!')).trim().toUpperCase();
   const maxTextW = w - Math.round(120 * s);
   let fontSize = Math.round((isPortrait ? 116 : 108) * s);
   ctx.save();
@@ -500,19 +701,16 @@ export function drawYouTubeThumbnail(
   ctx.textBaseline = 'middle';
   ctx.lineJoin = 'round';
   for (const line of lines) {
-    // Deep glow/shadow
-    ctx.shadowColor = theme.glow;
+    ctx.shadowColor = isVs ? 'rgba(250, 204, 21, 0.85)' : theme.glow;
     ctx.shadowBlur = Math.round(28 * s);
     ctx.lineWidth = Math.round(fontSize * 0.2);
-    ctx.strokeStyle = theme.titleStroke;
+    ctx.strokeStyle = isVs ? '#0f172a' : theme.titleStroke;
     ctx.strokeText(line, w / 2, curY, maxTextW);
     ctx.shadowBlur = 0;
-    // Crisp white inner stroke for extra pop
     ctx.lineWidth = Math.round(fontSize * 0.06);
     ctx.strokeStyle = 'rgba(255,255,255,0.45)';
     ctx.strokeText(line, w / 2, curY, maxTextW);
-    // Bold fill
-    ctx.fillStyle = theme.titleFill;
+    ctx.fillStyle = isVs ? '#fef08a' : theme.titleFill;
     ctx.fillText(line, w / 2, curY, maxTextW);
     curY += lineH;
   }

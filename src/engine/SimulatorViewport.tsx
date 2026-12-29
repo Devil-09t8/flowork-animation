@@ -174,6 +174,7 @@ import {
   isRobloxCharacter,
   isSuperheroAsset,
   nextNinjaComboStep,
+  shouldBossSummonMinions,
   shouldNinjaLeap,
   type NinjaComboStep,
   pickBattleTarget,
@@ -357,6 +358,7 @@ export interface SimulatorViewportProps {
   onHeroHitMarker?: (kind: 'hit' | 'kill') => void;
   onWaveCleared?: (waveNumber: number) => void;
   onAirDropPickup?: () => void;
+  onBossSummonMinions?: (bossPos: { x: number; y: number; z: number }) => void;
 }
 
 const PAINT_COLORS = [
@@ -1533,6 +1535,7 @@ export const SimulatorViewport = forwardRef<SimulatorViewportHandle, SimulatorVi
       >();
       const ninjaSlashMap = new Map<string, { startedAt: number; duration: number; flip: boolean }>();
       const monsterSlamUntilMap = new Map<string, number>();
+      const bossSummonedIds = new Set<string>();
       const battleRepelVelMap = new Map<string, { x: number; z: number }>();
       const battleSmoothYMap = new Map<string, number>();
       let boatWakeTickAt = 0;
@@ -5481,6 +5484,7 @@ export const SimulatorViewport = forwardRef<SimulatorViewportHandle, SimulatorVi
           detonatedBarrelIds.clear();
           battleRagdollMap.clear();
           monsterSlamUntilMap.clear();
+          bossSummonedIds.clear();
           battleHookDone = false;
           battleStartElapsed = clockElapsed;
           battleNextAirDropAt = clockElapsed + 3.8;
@@ -5544,6 +5548,7 @@ export const SimulatorViewport = forwardRef<SimulatorViewportHandle, SimulatorVi
           battleSmoothYMap.clear();
           battleRagdollMap.clear();
           monsterSlamUntilMap.clear();
+          bossSummonedIds.clear();
           activeAirDrop = null;
           airDropGroup.visible = false;
           heroAuraRing.visible = false;
@@ -6900,6 +6905,24 @@ export const SimulatorViewport = forwardRef<SimulatorViewportHandle, SimulatorVi
           );
           if (battleCfg.bossTelegraphs !== false && bossCandidate && battleHeroEntry) {
             const [bossId, bossEnt] = bossCandidate;
+            const bossAgent = battleAgentMap.get(bossId);
+            if (
+              bossAgent &&
+              shouldBossSummonMinions(
+                bossAgent.hp,
+                bossSummonedIds.has(bossId),
+                Boolean(bossEnt.meta.isBoss || isMonsterAsset(bossEnt.meta)),
+              )
+            ) {
+              bossSummonedIds.add(bossId);
+              const bp = bossEnt.rig.root.position;
+              weaponFx.spawnWave(new THREE.Vector3(bp.x, bp.y + 0.35, bp.z), 22, 0.85, '#dc2626');
+              realisticVfx.emitExplosionPlume(new THREE.Vector3(bp.x, bp.y + 1.4, bp.z));
+              realisticVfx.emitSparks(new THREE.Vector3(bp.x, bp.y + 2.2, bp.z), 28, 1.8);
+              cur.audioEngine.playVocalReaction('rage', { priority: true, distanceScale: 1 });
+              cameraShake = Math.max(cameraShake, 0.45);
+              cur.onBossSummonMinions?.({ x: bp.x, y: bp.y, z: bp.z });
+            }
             if (!activeBossTelegraph && clockElapsed - battleLastTelegraphAt >= 6.8) {
               activeBossTelegraph = createBossTelegraphAttack(
                 bossEnt.rig.root.position,

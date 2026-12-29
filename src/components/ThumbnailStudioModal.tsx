@@ -8,6 +8,7 @@ import {
   Image as ImageIcon,
   Sparkles,
   X,
+  Zap,
 } from 'lucide-react';
 import {
   GLOBAL_LANG_LIST,
@@ -17,6 +18,7 @@ import {
   THUMBNAIL_THEMES,
   drawYouTubeThumbnail,
   formatMetadataTextFile,
+  generateVsMetadata,
   generateYouTubeMetadata,
   type ThumbnailThemeId,
   type YouTubeMetadata,
@@ -58,8 +60,12 @@ export function ThumbnailStudioModal({
   const [aspect, setAspect] = useState<'16:9' | '9:16'>(initialAspect);
   const [lang, setLang] = useState<GlobalLangCode>(initialMeta?.lang ?? globalLang);
   const [themeId, setThemeId] = useState<ThumbnailThemeId>('rainbow');
+  const [layoutMode, setLayoutMode] = useState<'single' | 'vs'>('single');
+  const [leftLabel, setLeftLabel] = useState('HERO');
+  const [rightLabel, setRightLabel] = useState('MONSTER');
   const [showChannel, setShowChannel] = useState(true);
   const [frameUrl, setFrameUrl] = useState<string | undefined>(initialFrameDataUrl);
+  const [rightFrameUrl, setRightFrameUrl] = useState<string | undefined>(undefined);
   const [meta, setMeta] = useState<YouTubeMetadata>(() =>
     initialMeta ??
     generateYouTubeMetadata({
@@ -100,45 +106,51 @@ export function ThumbnailStudioModal({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, initialFrameDataUrl, initialMeta, initialAspect]);
 
-  // Render preview canvas whenever image, headline, badge, theme, or aspect changes
+  // Render preview canvas whenever image, headline, badge, theme, layout, or aspect changes
   useEffect(() => {
     if (!open) return;
-    const render = (img: HTMLImageElement | null) => {
-      const canvas = canvasRef.current;
-      if (!canvas) return;
-      const w = aspect === '9:16' ? 1080 : 1280;
-      const h = aspect === '9:16' ? 1920 : 720;
-      canvas.width = w;
-      canvas.height = h;
-      const ctx = canvas.getContext('2d');
-      if (!ctx) return;
-      drawYouTubeThumbnail(ctx, w, h, img, img?.naturalWidth ?? 0, img?.naturalHeight ?? 0, {
-        aspect,
-        headline: meta.thumbnailHeadline,
-        badge: meta.thumbnailBadge,
-        channelName,
-        showChannel,
-        themeId,
+    let cancelled = false;
+    const loadImg = (url?: string): Promise<HTMLImageElement | null> =>
+      new Promise((resolve) => {
+        if (!url) return resolve(null);
+        const im = new Image();
+        im.onload = () => resolve(im);
+        im.onerror = () => resolve(null);
+        im.src = url;
       });
-    };
 
-    if (!frameUrl) {
-      sourceImgRef.current = null;
-      render(null);
-      return;
-    }
-
-    const img = new Image();
-    img.onload = () => {
-      sourceImgRef.current = img;
-      render(img);
+    void Promise.all([loadImg(frameUrl), layoutMode === 'vs' ? loadImg(rightFrameUrl) : Promise.resolve(null)]).then(
+      ([leftImg, rightImg]) => {
+        if (cancelled) return;
+        sourceImgRef.current = leftImg;
+        const canvas = canvasRef.current;
+        if (!canvas) return;
+        const w = aspect === '9:16' ? 1080 : 1280;
+        const h = aspect === '9:16' ? 1920 : 720;
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return;
+        drawYouTubeThumbnail(ctx, w, h, leftImg, leftImg?.naturalWidth ?? 0, leftImg?.naturalHeight ?? 0, {
+          aspect,
+          headline: meta.thumbnailHeadline,
+          badge: meta.thumbnailBadge,
+          channelName,
+          showChannel,
+          themeId,
+          layoutMode,
+          leftLabel,
+          rightLabel,
+          rightImage: rightImg,
+          rightW: rightImg?.naturalWidth ?? 0,
+          rightH: rightImg?.naturalHeight ?? 0,
+        });
+      },
+    );
+    return () => {
+      cancelled = true;
     };
-    img.onerror = () => {
-      sourceImgRef.current = null;
-      render(null);
-    };
-    img.src = frameUrl;
-  }, [open, frameUrl, aspect, meta.thumbnailHeadline, meta.thumbnailBadge, channelName, showChannel, themeId]);
+  }, [open, frameUrl, rightFrameUrl, aspect, meta.thumbnailHeadline, meta.thumbnailBadge, channelName, showChannel, themeId, layoutMode, leftLabel, rightLabel]);
 
   if (!open) return null;
 
@@ -163,7 +175,25 @@ export function ThumbnailStudioModal({
     const next = onCaptureNewFrame();
     if (next) {
       setFrameUrl(next);
-      onToast('Frame 3D baru diambil untuk thumbnail!');
+      onToast(layoutMode === 'vs' ? 'Frame KIRI diperbarui!' : 'Frame 3D baru diambil untuk thumbnail!');
+    }
+  };
+
+  const handleRecaptureRight = () => {
+    const next = onCaptureNewFrame();
+    if (next) {
+      setRightFrameUrl(next);
+      onToast('Frame KANAN (lawan) diperbarui!');
+    }
+  };
+
+  const handleToggleVsMode = (nextMode: 'single' | 'vs') => {
+    setLayoutMode(nextMode);
+    if (nextMode === 'vs') {
+      setMeta(generateVsMetadata(leftLabel, rightLabel, lang, aspect, channelName));
+      onToast('Mode VS Split aktif! Arahkan kamera lalu tekan Ambil Kanan untuk lawan.');
+    } else {
+      regenerateMeta(lang, aspect);
     }
   };
 
@@ -250,30 +280,53 @@ export function ThumbnailStudioModal({
               />
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
               <button
                 type="button"
                 onClick={handleRecapture}
-                className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600/60 text-xs font-semibold text-slate-100 cursor-pointer"
+                className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600/60 text-[11px] font-semibold text-slate-100 cursor-pointer"
               >
                 <Camera className="w-3.5 h-3.5 text-sky-400" />
-                <span>Ambil Frame Baru</span>
+                <span>{layoutMode === 'vs' ? 'Ambil Kiri' : 'Ambil Frame Baru'}</span>
               </button>
+              {layoutMode === 'vs' && (
+                <button
+                  type="button"
+                  onClick={handleRecaptureRight}
+                  className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-rose-500/50 text-[11px] font-semibold text-rose-200 cursor-pointer"
+                >
+                  <Camera className="w-3.5 h-3.5 text-rose-400" />
+                  <span>Ambil Kanan</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={handleDownloadPng}
-                className="flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-extrabold cursor-pointer"
+                className="flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-[11px] font-extrabold cursor-pointer"
               >
                 <Download className="w-3.5 h-3.5" />
-                <span>Unduh Thumbnail PNG ({aspect === '9:16' ? '1080×1920' : '1280×720'})</span>
+                <span>Unduh PNG ({aspect === '9:16' ? '9:16' : '16:9'})</span>
               </button>
-              <div className="ml-auto flex items-center gap-1 bg-slate-900 border border-slate-700 rounded-lg p-1">
+              <button
+                type="button"
+                onClick={() => handleToggleVsMode(layoutMode === 'vs' ? 'single' : 'vs')}
+                className={`flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-[11px] font-extrabold cursor-pointer ${
+                  layoutMode === 'vs'
+                    ? 'bg-gradient-to-r from-sky-500 to-rose-500 text-white border-amber-300 shadow-lg'
+                    : 'bg-slate-900 hover:bg-slate-800 text-amber-300 border-amber-500/40'
+                }`}
+                title="Mode VS Split Merah vs Biru + Petir"
+              >
+                <Zap className="w-3.5 h-3.5" />
+                <span>VS Split</span>
+              </button>
+              <div className="ml-auto flex items-center gap-1 bg-slate-900 border border-slate-700 rounded-lg p-0.5">
                 {(['16:9', '9:16'] as const).map((ratio) => (
                   <button
                     key={ratio}
                     type="button"
                     onClick={() => regenerateMeta(lang, ratio)}
-                    className={`px-2.5 py-1 rounded text-[11px] font-bold cursor-pointer ${
+                    className={`px-2 py-1 rounded text-[11px] font-bold cursor-pointer ${
                       aspect === ratio
                         ? 'bg-amber-500 text-slate-950'
                         : 'text-slate-300 hover:bg-slate-800'
@@ -284,6 +337,39 @@ export function ThumbnailStudioModal({
                 ))}
               </div>
             </div>
+
+            {layoutMode === 'vs' && (
+              <div className="grid grid-cols-2 gap-3 px-3 py-2.5 rounded-lg bg-slate-900/80 border border-amber-500/35">
+                <label className="text-xs space-y-1 block">
+                  <span className="text-sky-300 font-bold">Nama Kubu Kiri (Biru)</span>
+                  <input
+                    type="text"
+                    value={leftLabel}
+                    maxLength={16}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setLeftLabel(val);
+                      setMeta(generateVsMetadata(val, rightLabel, lang, aspect, channelName));
+                    }}
+                    className="w-full px-2.5 py-1.5 rounded-md bg-slate-800 border border-sky-500/50 text-sky-100 font-bold uppercase text-xs"
+                  />
+                </label>
+                <label className="text-xs space-y-1 block">
+                  <span className="text-rose-300 font-bold">Nama Kubu Kanan (Merah)</span>
+                  <input
+                    type="text"
+                    value={rightLabel}
+                    maxLength={16}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setRightLabel(val);
+                      setMeta(generateVsMetadata(leftLabel, val, lang, aspect, channelName));
+                    }}
+                    className="w-full px-2.5 py-1.5 rounded-md bg-slate-800 border border-rose-500/50 text-rose-100 font-bold uppercase text-xs"
+                  />
+                </label>
+              </div>
+            )}
 
             {/* Headline, Badge & Theme Controls */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3 rounded-lg bg-slate-900/70 border border-slate-700/50">

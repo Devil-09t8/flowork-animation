@@ -2732,6 +2732,37 @@ export default function App() {
     [objects, terrain, battleSettings.wideSpread],
   );
 
+  const handleBossSummonMinions = useCallback(
+    (bossPos: { x: number; y: number; z: number }) => {
+      const spawns: SceneObject[] = [];
+      const offsets = [
+        { dx: -7.5, dz: 6.5, assetId: 'monster_titan', name: 'Monster Mini', color: '#ea580c', scale: 0.58 },
+        { dx: 7.5, dz: -5.5, assetId: 'gank_motor', name: 'Pasukan Gank Mini', color: '#ef4444', scale: 0.88 },
+      ];
+      offsets.forEach((cfg, idx) => {
+        const x = bossPos.x + cfg.dx;
+        const z = bossPos.z + cfg.dz;
+        const y = sampleTerrainHeight(terrain, x, z);
+        const created = createSceneObjectFromCatalog(cfg.assetId, { x, y, z });
+        if (!created) return;
+        spawns.push({
+          ...created,
+          name: `${cfg.name} ${idx + 1}`,
+          color: cfg.color,
+          scale: cfg.scale,
+          battleTeam: 'enemy',
+          isMainVehicle: false,
+          isSecondaryVehicle: false,
+        });
+      });
+      if (spawns.length > 0) {
+        setObjects((prev) => [...prev, ...spawns]);
+        showToast('BOSS SKILL! Monster memanggil 2 pasukan mini!');
+      }
+    },
+    [terrain, showToast],
+  );
+
   const handleShuffleBattleZone = useCallback(
     (zoneOverride?: BattleZoneId) => {
       const hero = objects.find((o) => o.isMainVehicle && canBeBattleHero(o));
@@ -3303,6 +3334,7 @@ export default function App() {
         onHeroHitMarker={triggerHeroHitMarker}
         onWaveCleared={handleWaveCleared}
         onAirDropPickup={handleAirDropPickup}
+        onBossSummonMinions={handleBossSummonMinions}
       />
 
       {/* Optional Tilt-Shift Miniature Vignette Overlay */}
