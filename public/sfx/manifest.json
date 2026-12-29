@@ -1,0 +1,25 @@
+{
+  "scream": [
+    "/sfx/scream_01.wav",
+    "/sfx/scream_02.wav",
+    "/sfx/scream_03.wav",
+    "/sfx/scream_04.wav"
+  ],
+  "groan": [
+    "/sfx/groan_01.wav",
+    "/sfx/groan_02.wav",
+    "/sfx/groan_03.wav"
+  ],
+  "rage": [
+    "/sfx/rage_01.wav",
+    "/sfx/rage_02.wav",
+    "/sfx/rage_03.wav"
+  ],
+  "yelp": [
+    "/sfx/yelp_02.wav",
+    "/sfx/yelp_03.wav"
+  ],
+  "cheer": [
+    "/sfx/cheer_01.wav"
+  ]
+}

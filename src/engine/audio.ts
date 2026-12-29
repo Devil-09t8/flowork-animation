@@ -1,0 +1,1789 @@
+import * as THREE from 'three';
+import type { EngineSoundClass } from '../sim/types.ts';
+import { getLetterNoteFreq, getShapeLabel, getShapeNoteFreq, normalizeAlphabetLetter } from '../sim/pluggable.ts';
+import { getAnimalEduInfo, getNumberNoteFreq, getNumberWordEn, getNumberWordId, normalizeNumberValue } from '../sim/edu.ts';
+import { GLOBAL_LANGUAGES, getPhonicsInfo, type GlobalLangCode } from '../sim/studioPro.ts';
+import { clampVolumeUnit, computeIndependentBusGains } from '../sim/musicLibrary.ts';
+import {
+  VOCAL_FORMANT_PRESETS,
+  computeDuckFactors,
+  getWeaponLayerSpec,
+  pickVocalVariant,
+  shouldTriggerCooldown,
+  type VocalReactionKind,
+  type WeaponAudioKind,
+} from '../sim/battleVoices.ts';
+
+export class StudioAudioEngine {
+  private ctx: AudioContext | null = null;
+  private masterGain: GainNode | null = null;
+  private engineGain: GainNode | null = null;
+  private engineOsc: OscillatorNode | null = null;
+  private engineSubOsc: OscillatorNode | null = null;
+  private engineFilter: BiquadFilterNode | null = null;
+  private ambientGain: GainNode | null = null;
+  private ambientFilter: BiquadFilterNode | null = null;
+  private started = false;
+  private muted = false;
+  private masterVol = 0.7;
+  private engineVol = 0.45;
+  private sfxVol = 0.7;
+  private ambientVol = 0.2;
+  private musicVol = 0.55;
+  private currentClass: EngineSoundClass = 'truck';
+  private hornOsc: OscillatorNode | null = null;
+  private hornGain: GainNode | null = null;
+  private lastTickTime = 0;
+  private autoDucking = true;
+  private musicPlaying = false;
+  private speechDuckUntil = 0;
+  private limiter: DynamicsCompressorNode | null = null;
+  private sfxGainNode: GainNode | null = null;
+  private sfxLimiter: DynamicsCompressorNode | null = null;
+  private lastWeaponSfxAt = 0;
+  private lastExplosionSfxAt = 0;
+  private lastWaterSfxAt = 0;
+  private activeWeaponVoices = 0;
+  private activeExplosionVoices = 0;
+  private activeVocalVoices = 0;
+  private vocalSeq = 0;
+  private lastVocalAtByKind: Record<string, number> = {};
+  private noiseBuffer: AudioBuffer | null = null;
+  private driveCurves = new Map<number, Float32Array<ArrayBuffer>>();
+  private echoInput: GainNode | null = null;
+  private sfxBuffers = new Map<string, AudioBuffer[]>();
+  private sfxPackLoading = false;
+  private lastAutoExplodeReactAt = -99;
+  private lastAutoCrashReactAt = -99;
+
+  // Custom playlist audio element & WebM/MP4 recording audio tap
+  private musicEl: HTMLAudioElement | null = null;
+  private musicBus: GainNode | null = null;
+  private musicFade = 1;
+  private recordDest: MediaStreamAudioDestinationNode | null = null;
+  private musicSourceMap = new WeakMap<HTMLAudioElement, MediaElementAudioSourceNode>();
+
+  public unlock(): void {
+    if (this.started) {
+      if (this.ctx?.state === 'suspended') {
+        void this.ctx.resume();
+      }
+      return;
+    }
+    try {
+      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      if (!AudioCtx) return;
+      this.ctx = new AudioCtx();
+      this.masterGain = this.ctx.createGain();
+      this.masterGain.gain.value = this.muted ? 0 : clampVolumeUnit(this.masterVol);
+      // Punchy mastering limiter: loud & energetic without harsh digital clipping
+      this.limiter = this.ctx.createDynamicsCompressor();
+      this.limiter.threshold.value = -3.5;
+      this.limiter.knee.value = 10;
+      this.limiter.ratio.value = 6;
+      this.limiter.attack.value = 0.003;
+      this.limiter.release.value = 0.12;
+      this.masterGain.connect(this.limiter);
+      // Dedicated music bus bypasses Game Volume (masterGain) so Musik % and Game % are 100% independent
+      this.musicBus = this.ctx.createGain();
+      this.musicBus.gain.value = this.muted ? 0 : clampVolumeUnit(this.musicVol) * this.musicFade;
+      this.musicBus.connect(this.limiter);
+      this.limiter.connect(this.ctx.destination);
+      // High-headroom SFX bus preserves transient snap & sub-bass punch
+      this.sfxGainNode = this.ctx.createGain();
+      this.sfxGainNode.gain.value = 0.98;
+      this.sfxLimiter = this.ctx.createDynamicsCompressor();
+      this.sfxLimiter.threshold.value = -5;
+      this.sfxLimiter.knee.value = 12;
+      this.sfxLimiter.ratio.value = 8;
+      this.sfxLimiter.attack.value = 0.002;
+      this.sfxLimiter.release.value = 0.11;
+      this.sfxGainNode.connect(this.sfxLimiter);
+      this.sfxLimiter.connect(this.masterGain);
+      // Short slapback room echo send routed into sfxGainNode (100% captured in recordings!)
+      this.echoInput = this.ctx.createGain();
+      this.echoInput.gain.value = 0.52;
+      const echoDelay = this.ctx.createDelay(0.5);
+      echoDelay.delayTime.value = 0.095;
+      const echoFilter = this.ctx.createBiquadFilter();
+      echoFilter.type = 'lowpass';
+      echoFilter.frequency.value = 2600;
+      const echoFeedback = this.ctx.createGain();
+      echoFeedback.gain.value = 0.24;
+      const echoWet = this.ctx.createGain();
+      echoWet.gain.value = 0.34;
+      this.echoInput.connect(echoDelay);
+      echoDelay.connect(echoFilter);
+      echoFilter.connect(echoFeedback);
+      echoFeedback.connect(echoDelay);
+      echoFilter.connect(echoWet);
+      echoWet.connect(this.sfxGainNode);
+      // Pre-allocated white noise buffer for zero-GC crisp gunshots, blasts & breath
+      const nLen = Math.floor(this.ctx.sampleRate * 1.5);
+      this.noiseBuffer = this.ctx.createBuffer(1, nLen, this.ctx.sampleRate);
+      const nCh = this.noiseBuffer.getChannelData(0);
+      for (let i = 0; i < nLen; i++) {
+        nCh[i] = Math.random() * 2 - 1;
+      }
+      // Parallel audio tap feeding MediaRecorder so recorded MP4/WebM videos capture full studio sound!
+      if (typeof this.ctx.createMediaStreamDestination === 'function') {
+        this.recordDest = this.ctx.createMediaStreamDestination();
+        this.limiter.connect(this.recordDest);
+      }
+
+      // Engine synth
+      this.engineFilter = this.ctx.createBiquadFilter();
+      this.engineFilter.type = 'lowpass';
+      this.engineFilter.frequency.value = 320;
+      this.engineGain = this.ctx.createGain();
+      this.engineGain.gain.value = 0;
+
+      this.engineOsc = this.ctx.createOscillator();
+      this.engineOsc.type = 'sawtooth';
+      this.engineOsc.frequency.value = 55;
+      this.engineSubOsc = this.ctx.createOscillator();
+      this.engineSubOsc.type = 'triangle';
+      this.engineSubOsc.frequency.value = 27.5;
+
+      this.engineOsc.connect(this.engineFilter);
+      this.engineSubOsc.connect(this.engineFilter);
+      this.engineFilter.connect(this.engineGain);
+      this.engineGain.connect(this.masterGain);
+      this.engineOsc.start();
+      this.engineSubOsc.start();
+
+      // Gentle ambient wind noise
+      const bufSize = this.ctx.sampleRate * 2;
+      const noiseBuf = this.ctx.createBuffer(1, bufSize, this.ctx.sampleRate);
+      const data = noiseBuf.getChannelData(0);
+      for (let i = 0; i < bufSize; i++) {
+        data[i] = Math.random() * 2 - 1;
+      }
+      const noiseSrc = this.ctx.createBufferSource();
+      noiseSrc.buffer = noiseBuf;
+      noiseSrc.loop = true;
+
+      this.ambientFilter = this.ctx.createBiquadFilter();
+      this.ambientFilter.type = 'bandpass';
+      this.ambientFilter.frequency.value = 380;
+      this.ambientFilter.Q.value = 0.7;
+
+      this.ambientGain = this.ctx.createGain();
+      this.ambientGain.gain.value = this.ambientVol * 0.08;
+
+      noiseSrc.connect(this.ambientFilter);
+      this.ambientFilter.connect(this.ambientGain);
+      this.ambientGain.connect(this.masterGain);
+      noiseSrc.start();
+
+      this.started = true;
+      void this.loadAiSfxPack();
+      if (this.musicEl) {
+        this.connectMusicElementToGraph(this.musicEl);
+      }
+    } catch {
+      // Ignore audio errors in restricted environments
+    }
+  }
+
+  /** Preloads real Gemini AI WAV clips from /sfx/manifest.json into Web Audio buffers (captured in recordings). */
+  public async loadAiSfxPack(): Promise<number> {
+    if (!this.ctx || this.sfxPackLoading || this.sfxBuffers.size > 0) {
+      return this.getAiSfxCount();
+    }
+    this.sfxPackLoading = true;
+    try {
+      const res = await fetch('/sfx/manifest.json', { cache: 'no-store' });
+      if (!res.ok) return 0;
+      const manifest = (await res.json()) as Record<string, string[]>;
+      const ctx = this.ctx;
+      if (!ctx) return 0;
+      await Promise.all(
+        Object.entries(manifest).map(async ([category, urls]) => {
+          const decoded: AudioBuffer[] = [];
+          await Promise.all(
+            urls.map(async (url) => {
+              try {
+                const audioRes = await fetch(url);
+                if (!audioRes.ok) return;
+                const ab = await audioRes.arrayBuffer();
+                const buf = await ctx.decodeAudioData(ab);
+                decoded.push(buf);
+              } catch {
+                // Skip unreadable clip cleanly
+              }
+            }),
+          );
+          if (decoded.length > 0) {
+            this.sfxBuffers.set(category, decoded);
+          }
+        }),
+      );
+    } catch {
+      // Gracefully keep procedural fallback if offline
+    } finally {
+      this.sfxPackLoading = false;
+    }
+    return this.getAiSfxCount();
+  }
+
+  public getAiSfxCount(): number {
+    let total = 0;
+    this.sfxBuffers.forEach((list) => {
+      total += list.length;
+    });
+    return total;
+  }
+
+  private playAiBuffer(
+    category: string,
+    opts?: { gain?: number; rateMin?: number; rateMax?: number; echoMix?: number },
+  ): boolean {
+    if (!this.ctx || !this.masterGain || this.muted) return false;
+    const pool = this.sfxBuffers.get(category);
+    if (!pool || pool.length === 0) return false;
+    const idx = Math.abs(this.vocalSeq++) % pool.length;
+    const buf = pool[idx];
+    const now = this.ctx.currentTime;
+    const bus = this.sfxGainNode ?? this.masterGain;
+    const src = this.ctx.createBufferSource();
+    src.buffer = buf;
+    const rMin = opts?.rateMin ?? 0.94;
+    const rMax = opts?.rateMax ?? 1.07;
+    src.playbackRate.value = rMin + Math.random() * (rMax - rMin);
+    const gain = this.ctx.createGain();
+    const target = (opts?.gain ?? 0.85) * this.sfxVol * this.getDuckFactor();
+    gain.gain.setValueAtTime(Math.max(0.05, Math.min(1.15, target)), now);
+    src.connect(gain);
+    gain.connect(bus);
+    if ((opts?.echoMix ?? 0.18) > 0) {
+      this.sendEcho(gain, opts?.echoMix ?? 0.18);
+    }
+    this.activeVocalVoices += 1;
+    src.onended = () => {
+      this.activeVocalVoices = Math.max(0, this.activeVocalVoices - 1);
+    };
+    src.start(now);
+    return true;
+  }
+
+  private connectMusicElementToGraph(el: HTMLAudioElement): void {
+    if (!this.ctx || (!this.musicBus && !this.masterGain)) return;
+    if (this.musicSourceMap.has(el)) return;
+    try {
+      const src = this.ctx.createMediaElementSource(el);
+      src.connect(this.musicBus ?? this.masterGain!);
+      this.musicSourceMap.set(el, src);
+      // musicBus now controls mute/volume/duck/fade so keep element full & unmuted
+      el.muted = false;
+      el.volume = 1;
+      this.applyMusicDuckVolume();
+    } catch {
+      // Element may already be bound or cross-origin restricted; leave direct element playback intact
+    }
+  }
+
+  /**
+   * Returns live audio tracks capturing the full mixed studio audio graph
+   * (engine, SFX, chimes, fireworks, birthday song, ambient, local playlist music)
+   * for muxing into MediaRecorder WebM streams.
+   */
+  public getRecordingAudioTracks(): MediaStreamTrack[] {
+    this.unlock();
+    if (!this.recordDest) return [];
+    return this.recordDest.stream.getAudioTracks().filter((t) => t.readyState === 'live');
+  }
+
+  public setMuted(muted: boolean): void {
+    this.muted = muted;
+    this.syncBusGains();
+    if (this.musicEl && !this.musicSourceMap.has(this.musicEl)) {
+      this.musicEl.muted = muted;
+    }
+  }
+
+  public setVolumes(opts: {
+    master?: number;
+    engine?: number;
+    sfx?: number;
+    ambient?: number;
+    music?: number;
+  }): void {
+    if (opts.engine !== undefined) this.engineVol = opts.engine;
+    if (opts.sfx !== undefined) this.sfxVol = opts.sfx;
+    if (opts.ambient !== undefined) {
+      this.ambientVol = opts.ambient;
+      if (this.ambientGain && this.ctx) {
+        this.ambientGain.gain.setTargetAtTime(this.ambientVol * 0.09, this.ctx.currentTime, 0.08);
+      }
+    }
+    if (opts.music !== undefined) {
+      this.musicVol = clampVolumeUnit(opts.music);
+    }
+    if (opts.master !== undefined) {
+      this.masterVol = clampVolumeUnit(opts.master);
+    }
+    this.syncBusGains();
+  }
+
+  public setMusicFade(fade: number): void {
+    this.musicFade = clampVolumeUnit(fade);
+    this.applyMusicDuckVolume();
+  }
+
+  private syncBusGains(): void {
+    const { gameGain } = computeIndependentBusGains({
+      muted: this.muted,
+      gameVolume: this.masterVol,
+      musicVolume: this.musicVol,
+      speechDucking: this.isSpeechDucking(),
+    });
+    if (this.masterGain && this.ctx) {
+      this.masterGain.gain.setTargetAtTime(gameGain, this.ctx.currentTime, 0.04);
+    }
+    this.applyMusicDuckVolume();
+  }
+
+  public setAutoDucking(enabled: boolean): void {
+    this.autoDucking = enabled;
+    this.applyMusicDuckVolume();
+  }
+
+  public setMusicPlaying(playing: boolean): void {
+    this.musicPlaying = playing;
+  }
+
+  private isSpeechDucking(): boolean {
+    return this.autoDucking && performance.now() < this.speechDuckUntil;
+  }
+
+  private getDuckFactor(): number {
+    return computeDuckFactors({
+      autoDucking: this.autoDucking,
+      musicPlaying: this.musicPlaying,
+      speechDucking: this.isSpeechDucking(),
+    }).sfx;
+  }
+
+  private getEngineDuckFactor(): number {
+    return computeDuckFactors({
+      autoDucking: this.autoDucking,
+      musicPlaying: this.musicPlaying,
+      speechDucking: this.isSpeechDucking(),
+    }).engine;
+  }
+
+  private getChimeDuckFactor(): number {
+    return computeDuckFactors({
+      autoDucking: this.autoDucking,
+      musicPlaying: this.musicPlaying,
+      speechDucking: this.isSpeechDucking(),
+    }).chime;
+  }
+
+  private getDriveCurve(amount: number): Float32Array<ArrayBuffer> {
+    const key = Math.max(0, Math.round(amount));
+    const existing = this.driveCurves.get(key);
+    if (existing) return existing;
+    const samples = 1024;
+    const curve = new Float32Array(new ArrayBuffer(samples * 4));
+    const k = Math.max(1, key);
+    for (let i = 0; i < samples; i++) {
+      const x = (i * 2) / samples - 1;
+      curve[i] = ((3 + k) * x * 20 * (Math.PI / 180)) / (Math.PI + k * Math.abs(x));
+    }
+    this.driveCurves.set(key, curve);
+    return curve;
+  }
+
+  private sendEcho(source: AudioNode, mix: number): void {
+    if (!this.ctx || !this.echoInput || mix <= 0.01) return;
+    const send = this.ctx.createGain();
+    send.gain.value = Math.min(0.9, mix);
+    source.connect(send);
+    send.connect(this.echoInput);
+  }
+
+  private getNoiseBuffer(): AudioBuffer | null {
+    if (!this.ctx) return null;
+    if (!this.noiseBuffer) {
+      const nLen = Math.floor(this.ctx.sampleRate * 1.5);
+      this.noiseBuffer = this.ctx.createBuffer(1, nLen, this.ctx.sampleRate);
+      const ch = this.noiseBuffer.getChannelData(0);
+      for (let i = 0; i < nLen; i++) {
+        ch[i] = Math.random() * 2 - 1;
+      }
+    }
+    return this.noiseBuffer;
+  }
+
+  private triggerSubKick(startHz: number, endHz: number, durSec: number, peakGain: number, driveAmount = 22): void {
+    if (!this.ctx || !this.masterGain) return;
+    const now = this.ctx.currentTime;
+    const bus = this.sfxGainNode ?? this.masterGain;
+    const osc = this.ctx.createOscillator();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(Math.max(30, startHz), now);
+    osc.frequency.exponentialRampToValueAtTime(Math.max(20, endHz), now + Math.max(0.04, durSec * 0.85));
+    const gain = this.ctx.createGain();
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(peakGain, now + 0.006);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + durSec);
+    if (driveAmount > 0) {
+      const shaper = this.ctx.createWaveShaper();
+      shaper.curve = this.getDriveCurve(driveAmount);
+      shaper.oversample = '2x';
+      osc.connect(shaper);
+      shaper.connect(gain);
+    } else {
+      osc.connect(gain);
+    }
+    gain.connect(bus);
+    osc.start(now);
+    osc.stop(now + durSec + 0.03);
+  }
+
+  private triggerNoiseBurst(
+    filterType: BiquadFilterType,
+    startHz: number,
+    endHz: number,
+    q: number,
+    durSec: number,
+    peakGain: number,
+    echoMix = 0,
+    driveAmount = 0,
+  ): void {
+    if (!this.ctx || !this.masterGain) return;
+    const buf = this.getNoiseBuffer();
+    if (!buf) return;
+    const now = this.ctx.currentTime;
+    const bus = this.sfxGainNode ?? this.masterGain;
+    const src = this.ctx.createBufferSource();
+    src.buffer = buf;
+    const maxOffset = Math.max(0, buf.duration - durSec - 0.05);
+    const offset = maxOffset > 0 ? Math.random() * maxOffset : 0;
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = filterType;
+    filter.frequency.setValueAtTime(Math.max(40, startHz), now);
+    filter.frequency.exponentialRampToValueAtTime(Math.max(40, endHz), now + Math.max(0.03, durSec));
+    filter.Q.value = q;
+    const gain = this.ctx.createGain();
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(peakGain, now + 0.005);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + durSec);
+    src.connect(filter);
+    if (driveAmount > 0) {
+      const shaper = this.ctx.createWaveShaper();
+      shaper.curve = this.getDriveCurve(driveAmount);
+      shaper.oversample = '2x';
+      filter.connect(shaper);
+      shaper.connect(gain);
+    } else {
+      filter.connect(gain);
+    }
+    gain.connect(bus);
+    if (echoMix > 0) this.sendEcho(gain, echoMix);
+    src.start(now, offset, durSec + 0.03);
+  }
+
+  private applyMusicDuckVolume(): void {
+    const { musicGain } = computeIndependentBusGains({
+      muted: this.muted,
+      gameVolume: this.masterVol,
+      musicVolume: this.musicVol,
+      speechDucking: this.isSpeechDucking(),
+    });
+    const effective = clampVolumeUnit(musicGain * this.musicFade);
+    if (this.musicEl && this.musicSourceMap.has(this.musicEl) && this.musicBus && this.ctx) {
+      this.musicBus.gain.setTargetAtTime(effective, this.ctx.currentTime, 0.03);
+      this.musicEl.volume = 1;
+      return;
+    }
+    if (this.musicBus && this.ctx) {
+      this.musicBus.gain.setTargetAtTime(effective, this.ctx.currentTime, 0.03);
+    }
+    if (this.musicEl) {
+      this.musicEl.volume = effective;
+    }
+  }
+
+  public setEngineClass(cls: EngineSoundClass): void {
+    this.currentClass = cls;
+    if (!this.engineOsc || !this.engineSubOsc) return;
+    if (cls === 'truck' || cls === 'tractor') {
+      this.engineOsc.type = 'sawtooth';
+      this.engineSubOsc.type = 'square';
+    } else if (cls === 'aircraft' || cls === 'heli') {
+      this.engineOsc.type = 'triangle';
+      this.engineSubOsc.type = 'sawtooth';
+    } else {
+      this.engineOsc.type = 'sawtooth';
+      this.engineSubOsc.type = 'triangle';
+    }
+  }
+
+  public updateEngine(active: boolean, speedAbs: number, maxSpeed: number): void {
+    if (!this.started || !this.ctx || !this.engineGain || !this.engineOsc || !this.engineSubOsc || !this.engineFilter) {
+      return;
+    }
+    const now = this.ctx.currentTime;
+    if (!active) {
+      this.engineGain.gain.setTargetAtTime(0, now, 0.12);
+      return;
+    }
+
+    const ratio = Math.min(1.4, speedAbs / Math.max(5, maxSpeed));
+    let baseFreq = 62;
+    let maxFreq = 165;
+    let filterBase = 260;
+
+    if (this.currentClass === 'truck') {
+      baseFreq = 42;
+      maxFreq = 108;
+      filterBase = 210;
+    } else if (this.currentClass === 'tractor') {
+      baseFreq = 32;
+      maxFreq = 78;
+      filterBase = 175;
+    } else if (this.currentClass === 'aircraft') {
+      baseFreq = 95;
+      maxFreq = 240;
+      filterBase = 520;
+    } else if (this.currentClass === 'heli') {
+      baseFreq = 22;
+      maxFreq = 48;
+      filterBase = 180;
+    }
+
+    const f = baseFreq + (maxFreq - baseFreq) * ratio;
+    this.engineOsc.frequency.setTargetAtTime(f, now, 0.06);
+    this.engineSubOsc.frequency.setTargetAtTime(f * 0.5, now, 0.06);
+    this.engineFilter.frequency.setTargetAtTime(filterBase + ratio * 920, now, 0.06);
+    this.engineGain.gain.setTargetAtTime(
+      Math.max(0.015, (0.095 + ratio * 0.17) * this.engineVol * this.getEngineDuckFactor()),
+      now,
+      0.07,
+    );
+    this.applyMusicDuckVolume();
+  }
+
+  public setHorn(on: boolean): void {
+    if (on) {
+      this.unlock();
+      if (!this.ctx || !this.masterGain || this.hornOsc) return;
+      const bus = this.sfxGainNode ?? this.masterGain;
+      const osc = this.ctx.createOscillator();
+      const osc2 = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      const isHeavy = this.currentClass === 'truck' || this.currentClass === 'tractor';
+      osc.type = isHeavy ? 'sawtooth' : 'square';
+      osc2.type = isHeavy ? 'sawtooth' : 'triangle';
+      osc.frequency.value = isHeavy ? 174 : 392;
+      osc2.frequency.value = isHeavy ? 218 : 493.88;
+      const filter = this.ctx.createBiquadFilter();
+      filter.type = 'lowpass';
+      filter.frequency.value = isHeavy ? 960 : 1850;
+      const shaper = this.ctx.createWaveShaper();
+      shaper.curve = this.getDriveCurve(isHeavy ? 26 : 14);
+      gain.gain.value = 0.28 * this.sfxVol;
+      osc.connect(filter);
+      osc2.connect(filter);
+      filter.connect(shaper);
+      shaper.connect(gain);
+      gain.connect(bus);
+      this.sendEcho(gain, 0.24);
+      osc.start();
+      osc2.start();
+      this.hornOsc = osc;
+      this.hornGain = gain;
+      (osc as unknown as { _pair?: OscillatorNode })._pair = osc2;
+    } else if (this.hornOsc && this.hornGain && this.ctx) {
+      try {
+        const pair = (this.hornOsc as unknown as { _pair?: OscillatorNode })._pair;
+        this.hornGain.gain.setTargetAtTime(0, this.ctx.currentTime, 0.02);
+        this.hornOsc.stop(this.ctx.currentTime + 0.08);
+        pair?.stop(this.ctx.currentTime + 0.08);
+      } catch {
+        // ignore
+      }
+      this.hornOsc = null;
+      this.hornGain = null;
+    }
+  }
+
+  public playImpact(strength = 0.6): void {
+    if (!this.started || !this.ctx || !this.masterGain || this.muted) return;
+    const s = Math.max(0.25, Math.min(1, strength));
+    const vol = s * this.sfxVol * this.getDuckFactor();
+    this.triggerSubKick(155 * (0.9 + Math.random() * 0.2), 28, 0.24, Math.min(0.68, 0.56 * vol), 34);
+    this.triggerNoiseBurst('bandpass', 1100 + s * 600, 260, 1.0, 0.14, 0.38 * vol, 0.14, 24);
+  }
+
+  public playGateDing(): void {
+    if (!this.started || !this.ctx || !this.masterGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    const bus = this.sfxGainNode ?? this.masterGain;
+    const notes = [587.33, 880]; // D5 -> A5 bright punchy chime
+    notes.forEach((freq, i) => {
+      if (!this.ctx || !this.masterGain) return;
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(freq, now + i * 0.08);
+      gain.gain.setValueAtTime(0.24 * this.sfxVol * this.getChimeDuckFactor(), now + i * 0.08);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + i * 0.08 + 0.4);
+      osc.connect(gain);
+      gain.connect(bus);
+      this.sendEcho(gain, 0.24);
+      osc.start(now + i * 0.08);
+      osc.stop(now + i * 0.08 + 0.42);
+    });
+  }
+
+  public playPop(): void {
+    if (!this.started || !this.ctx || !this.masterGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    const bus = this.sfxGainNode ?? this.masterGain;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(380, now);
+    osc.frequency.exponentialRampToValueAtTime(840, now + 0.07);
+    gain.gain.setValueAtTime(0.24 * this.sfxVol * this.getDuckFactor(), now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.11);
+    osc.connect(gain);
+    gain.connect(bus);
+    osc.start(now);
+    osc.stop(now + 0.12);
+  }
+
+  public playBoing(): void {
+    if (!this.started || !this.ctx || !this.masterGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    const bus = this.sfxGainNode ?? this.masterGain;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(190, now);
+    osc.frequency.exponentialRampToValueAtTime(380, now + 0.12);
+    osc.frequency.exponentialRampToValueAtTime(140, now + 0.28);
+    gain.gain.setValueAtTime(0.28 * this.sfxVol * this.getDuckFactor(), now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.3);
+    osc.connect(gain);
+    gain.connect(bus);
+    this.sendEcho(gain, 0.2);
+    osc.start(now);
+    osc.stop(now + 0.32);
+  }
+
+  public playTrampolineBoing(): void {
+    if (!this.started || !this.ctx || !this.masterGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    const bus = this.sfxGainNode ?? this.masterGain;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(125, now);
+    osc.frequency.exponentialRampToValueAtTime(560, now + 0.14);
+    osc.frequency.exponentialRampToValueAtTime(240, now + 0.28);
+    osc.frequency.exponentialRampToValueAtTime(460, now + 0.42);
+    gain.gain.setValueAtTime(0.38 * this.sfxVol * this.getDuckFactor(), now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.46);
+    osc.connect(gain);
+    gain.connect(bus);
+    this.sendEcho(gain, 0.24);
+    osc.start(now);
+    osc.stop(now + 0.48);
+    this.triggerSubKick(120, 48, 0.18, 0.42 * this.sfxVol * this.getDuckFactor(), 12);
+  }
+
+  public playDominoClack(chainStep = 0): void {
+    if (!this.started || !this.ctx || !this.masterGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    const bus = this.sfxGainNode ?? this.masterGain;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    // Playful ascending wooden marimba-like clack along domino chains
+    const semitones = Math.min(18, Math.max(0, chainStep));
+    const baseFreq = 320 * Math.pow(2, semitones / 12);
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(baseFreq * 1.45, now);
+    osc.frequency.exponentialRampToValueAtTime(baseFreq, now + 0.06);
+    gain.gain.setValueAtTime(0.3 * this.sfxVol * this.getDuckFactor(), now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
+    osc.connect(gain);
+    gain.connect(bus);
+    this.sendEcho(gain, 0.18);
+    osc.start(now);
+    osc.stop(now + 0.17);
+  }
+
+  public playSwingGateWhoosh(): void {
+    if (!this.started || !this.ctx || !this.masterGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(280, now);
+    osc.frequency.exponentialRampToValueAtTime(460, now + 0.12);
+    osc.frequency.exponentialRampToValueAtTime(220, now + 0.28);
+    gain.gain.setValueAtTime(0.12 * this.sfxVol * this.getDuckFactor(), now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.3);
+    osc.connect(gain);
+    gain.connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.32);
+  }
+
+  public playFoamWashBubbles(): void {
+    if (!this.started || !this.ctx || !this.masterGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    const notes = [523, 659, 784, 1046];
+    notes.forEach((freq, i) => {
+      if (!this.ctx || !this.masterGain) return;
+      const t = now + i * 0.07;
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq * 0.8, t);
+      osc.frequency.exponentialRampToValueAtTime(freq * 1.15, t + 0.09);
+      gain.gain.setValueAtTime(0.11 * this.sfxVol * this.getDuckFactor(), t);
+      gain.gain.exponentialRampToValueAtTime(0.001, t + 0.18);
+      osc.connect(gain);
+      gain.connect(this.masterGain);
+      osc.start(t);
+      osc.stop(t + 0.2);
+    });
+  }
+
+  private lastCrashAt = 0;
+  private lastScreamAt = 0;
+  private lastLetterVoiceAt = 0;
+
+  public playCrash(strength = 0.7): void {
+    if (!this.started || !this.ctx || !this.masterGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    if (!shouldTriggerCooldown(this.lastCrashAt, now, 0.14)) return;
+    this.lastCrashAt = now;
+    const s = Math.max(0.25, Math.min(1, strength));
+    const vol = s * this.sfxVol * this.getDuckFactor();
+    // Heavy chassis sub slam
+    this.triggerSubKick(125, 24, 0.34, 0.72 * vol, 44);
+    // Metallic crunch burst
+    this.triggerNoiseBurst('bandpass', 980 + s * 650, 210, 0.9, 0.28, 0.56 * vol, 0.22, 36);
+    // Crisp glass/panel snap transient
+    this.triggerNoiseBurst('highpass', 2600, 900, 0.8, 0.1, 0.3 * vol, 0.12, 0);
+    // Auto-trigger real Gemini AI human reaction on heavy crashes (recorded into Shorts!)
+    if (s >= 0.55 && shouldTriggerCooldown(this.lastAutoCrashReactAt, now, 2.1)) {
+      this.lastAutoCrashReactAt = now;
+      this.playVocalReaction(Math.random() < 0.55 ? 'yelp' : 'groan', { distanceScale: Math.min(1, s + 0.12) });
+    }
+  }
+
+  /**
+   * Plays REAL Gemini AI human vocal WAV clips (`public/sfx/*.wav`) via Web Audio
+   * so screams, groans, rage roars, yelps & cheers sound authentic and ALWAYS enter Shorts/YT recordings!
+   * Falls back cleanly to formant synthesis only if a category (e.g. animal) isn't in the WAV pack.
+   */
+  public playVocalReaction(
+    kind: VocalReactionKind | 'blast',
+    opts?: { priority?: boolean; distanceScale?: number; seed?: number },
+  ): void {
+    if (!this.started || !this.ctx || !this.masterGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    const distScale = Math.max(0, Math.min(1, opts?.distanceScale ?? 1));
+    if (distScale <= 0.08) return;
+    const basePreset = VOCAL_FORMANT_PRESETS[kind === 'blast' ? 'rage' : kind];
+    const lastAt = this.lastVocalAtByKind[kind] ?? -99;
+    const minGap = opts?.priority ? basePreset.cooldownSec * 1.1 : basePreset.cooldownSec * 1.8;
+    if (!shouldTriggerCooldown(lastAt, now, minGap)) return;
+    if (!opts?.priority && this.activeVocalVoices >= 2) return;
+
+    // Prefer genuine Gemini AI generated WAV clip from public/sfx/
+    if (
+      this.playAiBuffer(kind, {
+        gain: (kind === 'blast' || kind === 'rage' ? 0.92 : 0.86) * distScale,
+        rateMin: kind === 'rage' ? 0.9 : 0.95,
+        rateMax: kind === 'scream' || kind === 'yelp' ? 1.09 : 1.05,
+        echoMix: kind === 'blast' || kind === 'scream' ? 0.24 : 0.16,
+      })
+    ) {
+      this.lastVocalAtByKind[kind] = now;
+      this.lastScreamAt = now;
+      return;
+    }
+
+    if (kind === 'blast') {
+      // Fall back to scream/rage WAV if blast clip not present yet
+      if (this.playAiBuffer('scream', { gain: 0.88 * distScale, echoMix: 0.24 })) {
+        this.lastVocalAtByKind[kind] = now;
+        this.lastScreamAt = now;
+        return;
+      }
+      return;
+    }
+
+    this.lastVocalAtByKind[kind] = now;
+    this.lastScreamAt = now;
+    this.activeVocalVoices += 1;
+
+    const seed = opts?.seed ?? (this.vocalSeq += 1);
+    const v = pickVocalVariant(kind, seed);
+    const bus = this.sfxGainNode ?? this.masterGain;
+    const voiceAtten = 1 / Math.sqrt(this.activeVocalVoices);
+    const vol = v.outputGain * this.sfxVol * this.getDuckFactor() * distScale * voiceAtten;
+    const dur = v.durationSec;
+    const midAt = now + dur * v.f0MidAt;
+    const stopAt = now + dur + 0.04;
+
+    // Glottal pulse train (sawtooth) + chest sub-harmonic + vibrato panic modulation
+    const glottal = this.ctx.createOscillator();
+    glottal.type = kind === 'groan' ? 'sawtooth' : kind === 'animal' ? 'square' : 'sawtooth';
+    glottal.frequency.setValueAtTime(v.f0Start, now);
+    glottal.frequency.exponentialRampToValueAtTime(Math.max(40, v.f0Mid), midAt);
+    glottal.frequency.exponentialRampToValueAtTime(Math.max(35, v.f0End), now + dur);
+
+    const sub = this.ctx.createOscillator();
+    sub.type = 'triangle';
+    sub.frequency.setValueAtTime(Math.max(30, v.f0Start * 0.5), now);
+    sub.frequency.exponentialRampToValueAtTime(Math.max(24, v.f0Mid * 0.5), midAt);
+    sub.frequency.exponentialRampToValueAtTime(Math.max(20, v.f0End * 0.5), now + dur);
+    const subGain = this.ctx.createGain();
+    subGain.gain.value = v.subMix;
+
+    const lfo = this.ctx.createOscillator();
+    lfo.frequency.value = v.vibratoHz;
+    const lfoGain = this.ctx.createGain();
+    lfoGain.gain.value = v.vibratoDepthHz;
+    lfo.connect(lfoGain);
+    lfoGain.connect(glottal.frequency);
+    lfoGain.connect(sub.frequency);
+
+    // Source mixer: glottal + vocal fry sub + breathy air noise
+    const sourceBus = this.ctx.createGain();
+    sourceBus.gain.value = 1.0;
+    glottal.connect(sourceBus);
+    sub.connect(subGain);
+    subGain.connect(sourceBus);
+
+    const noiseBuf = this.getNoiseBuffer();
+    let breathSrc: AudioBufferSourceNode | null = null;
+    if (noiseBuf && v.breathMix > 0.02) {
+      breathSrc = this.ctx.createBufferSource();
+      breathSrc.buffer = noiseBuf;
+      const bFilter = this.ctx.createBiquadFilter();
+      bFilter.type = 'bandpass';
+      bFilter.frequency.setValueAtTime(v.breathCenterHz * v.formantScale, now);
+      bFilter.Q.value = 1.2;
+      const bGain = this.ctx.createGain();
+      bGain.gain.value = v.breathMix;
+      breathSrc.connect(bFilter);
+      bFilter.connect(bGain);
+      bGain.connect(sourceBus);
+      const offset = Math.random() * Math.max(0, noiseBuf.duration - dur - 0.05);
+      breathSrc.start(now, offset, dur + 0.04);
+    }
+
+    // Soft saturation for gritty, dramatic, modern cartoon vocal presence
+    const shaper = this.ctx.createWaveShaper();
+    shaper.curve = this.getDriveCurve(v.driveAmount);
+    shaper.oversample = '2x';
+    sourceBus.connect(shaper);
+
+    // 3 parallel sweeping vocal-tract formant filters (F1/F2/F3)
+    const outEnv = this.ctx.createGain();
+    outEnv.gain.setValueAtTime(0.001, now);
+    outEnv.gain.linearRampToValueAtTime(vol, now + Math.min(0.035, dur * 0.08));
+    outEnv.gain.setValueAtTime(vol * 0.92, now + dur * 0.55);
+    outEnv.gain.exponentialRampToValueAtTime(0.001, now + dur);
+
+    for (const f of v.formants) {
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(Math.max(120, f.startHz), now);
+      bp.frequency.exponentialRampToValueAtTime(Math.max(120, f.midHz), midAt);
+      bp.frequency.exponentialRampToValueAtTime(Math.max(120, f.endHz), now + dur);
+      bp.Q.value = f.q;
+      const fg = this.ctx.createGain();
+      fg.gain.value = f.gain * 0.85;
+      shaper.connect(bp);
+      bp.connect(fg);
+      fg.connect(outEnv);
+    }
+
+    outEnv.connect(bus);
+    this.sendEcho(outEnv, v.echoMix);
+
+    glottal.onended = () => {
+      this.activeVocalVoices = Math.max(0, this.activeVocalVoices - 1);
+    };
+    glottal.start(now);
+    sub.start(now);
+    lfo.start(now);
+    glottal.stop(stopAt);
+    sub.stop(stopAt);
+    lfo.stop(stopAt);
+  }
+
+  public playCartoonScream(kind: 'human' | 'animal'): void {
+    this.playVocalReaction(kind === 'animal' ? 'animal' : 'scream', { priority: true });
+  }
+
+  private playEduChime(freq: number): void {
+    if (!this.started || !this.ctx || !this.masterGain) return;
+    const now = this.ctx.currentTime;
+    const bus = this.sfxGainNode ?? this.masterGain;
+    const vol = 0.34 * this.sfxVol * this.getChimeDuckFactor();
+
+    // Rich 3-layer marimba/bell chime (cuts clearly through music & records huge in Shorts!)
+    const osc = this.ctx.createOscillator();
+    const overtone = this.ctx.createOscillator();
+    const sparkle = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    const overGain = this.ctx.createGain();
+    const sparkGain = this.ctx.createGain();
+
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(freq, now);
+    overtone.type = 'triangle';
+    overtone.frequency.setValueAtTime(freq * 2, now);
+    overGain.gain.value = 0.55;
+    sparkle.type = 'sine';
+    sparkle.frequency.setValueAtTime(freq * 3, now);
+    sparkGain.gain.value = 0.25;
+
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(vol, now + 0.01);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.48);
+
+    osc.connect(gain);
+    overtone.connect(overGain);
+    overGain.connect(gain);
+    sparkle.connect(sparkGain);
+    sparkGain.connect(gain);
+    gain.connect(bus);
+    this.sendEcho(gain, 0.28);
+
+    osc.start(now);
+    overtone.start(now);
+    sparkle.start(now);
+    osc.stop(now + 0.52);
+    overtone.stop(now + 0.52);
+    sparkle.stop(now + 0.52);
+
+    // Subtle warm punch underneath every letter/number/shape hit
+    this.triggerSubKick(Math.min(260, freq * 0.55), Math.max(70, freq * 0.22), 0.14, 0.24 * this.sfxVol * this.getChimeDuckFactor(), 0);
+  }
+
+  private ttsSuppressed = false;
+
+  /** Suppress all TTS announcements (e.g. during Mode Tempur) while keeping weapon & explosion SFX active. */
+  public setTtsSuppressed(suppressed: boolean): void {
+    this.ttsSuppressed = suppressed;
+    if (suppressed && typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      try {
+        window.speechSynthesis.cancel();
+      } catch {
+        // ignore speech synthesis cancellation errors
+      }
+      this.speechDuckUntil = 0;
+      this.applyMusicDuckVolume();
+    }
+  }
+
+  private speakEdu(text: string, lang: 'en' | 'id' = 'en'): void {
+    if (this.ttsSuppressed) return;
+    // Duck music & engine firmly while educational speech plays so English/ID pronunciation stays crystal clear
+    const estMs = Math.max(1200, Math.min(3400, 900 + text.length * 85));
+    this.speechDuckUntil = performance.now() + estMs;
+    this.applyMusicDuckVolume();
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+    try {
+      const synth = window.speechSynthesis;
+      synth.cancel();
+      const utter = new SpeechSynthesisUtterance(text);
+      const voices = synth.getVoices();
+      if (lang === 'id') {
+        const idVoice = voices.find((v) => /^id\b/i.test(v.lang));
+        if (idVoice) {
+          utter.voice = idVoice;
+          utter.lang = idVoice.lang;
+        } else {
+          utter.lang = 'id-ID';
+        }
+      } else {
+        const enUsVoice = voices.find((v) => /^en-US\b/i.test(v.lang));
+        const enVoice = enUsVoice ?? voices.find((v) => /^en\b/i.test(v.lang));
+        if (enVoice) {
+          utter.voice = enVoice;
+          utter.lang = enVoice.lang;
+        } else {
+          utter.lang = 'en-US';
+        }
+      }
+      utter.volume = Math.max(0, Math.min(1, this.masterVol * Math.max(0.7, this.sfxVol) * 1.1));
+      utter.rate = text.length > 1 ? 0.92 : 0.94;
+      utter.pitch = 1.1;
+      utter.onend = () => {
+        this.speechDuckUntil = 0;
+        this.applyMusicDuckVolume();
+      };
+      utter.onerror = () => {
+        this.speechDuckUntil = 0;
+        this.applyMusicDuckVolume();
+      };
+      synth.speak(utter);
+    } catch {
+      // Ignore TTS failure in headless/restricted browsers; chime already played
+    }
+  }
+
+  /**
+   * Speaks the exact hit alphabet letter (A–Z) in EN (default) or ID
+   * layered with a cheerful xylophone chime note so it always sounds lively even without TTS voices.
+   */
+  public playLetterVoice(rawLetter: string, lang: 'en' | 'id' = 'en'): void {
+    if (this.muted) return;
+    const nowMs = performance.now();
+    if (nowMs - this.lastLetterVoiceAt < 260) return;
+    this.lastLetterVoiceAt = nowMs;
+
+    const letter = normalizeAlphabetLetter(rawLetter);
+    this.playEduChime(getLetterNoteFreq(letter));
+    this.speakEdu(letter, lang);
+  }
+
+  /**
+   * Plays a joyful rising fanfare chime and speaks the complete spelled word (e.g. "ARKA!").
+   */
+  public playWordVoice(word: string, lang: 'en' | 'id' = 'en'): void {
+    if (this.muted) return;
+    const clean = word.trim().toUpperCase();
+    if (!clean) return;
+    if (this.started && this.ctx && this.masterGain) {
+      const bus = this.sfxGainNode ?? this.masterGain;
+      const notes = [523.25, 659.25, 783.99, 1046.5];
+      notes.forEach((f, idx) => {
+        if (!this.ctx || !this.masterGain) return;
+        const t = this.ctx.currentTime + idx * 0.085;
+        const osc = this.ctx.createOscillator();
+        const over = this.ctx.createOscillator();
+        const gain = this.ctx.createGain();
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(f, t);
+        over.type = 'sine';
+        over.frequency.setValueAtTime(f * 2, t);
+        gain.gain.setValueAtTime(0.001, t);
+        gain.gain.linearRampToValueAtTime(0.28 * this.sfxVol * this.getChimeDuckFactor(), t + 0.012);
+        gain.gain.exponentialRampToValueAtTime(0.001, t + 0.52);
+        osc.connect(gain);
+        over.connect(gain);
+        gain.connect(bus);
+        this.sendEcho(gain, 0.3);
+        osc.start(t);
+        over.start(t);
+        osc.stop(t + 0.55);
+        over.stop(t + 0.55);
+      });
+      this.playVocalReaction('cheer', { priority: true, distanceScale: 0.72 });
+    }
+    this.speakEdu(clean.toLowerCase(), lang);
+  }
+
+  /**
+   * Speaks the English geometric shape name ("Triangle", "Sphere", "Cube", "Star", etc.)
+   * layered with a tuned xylophone chime for global kids education.
+   */
+  public playShapeVoice(rawShape: string): void {
+    if (this.muted) return;
+    const nowMs = performance.now();
+    if (nowMs - this.lastLetterVoiceAt < 260) return;
+    this.lastLetterVoiceAt = nowMs;
+
+    const label = getShapeLabel(rawShape);
+    this.playEduChime(getShapeNoteFreq(rawShape));
+    this.speakEdu(label, 'en');
+  }
+
+  /** Speaks numbers 1–20 ("One".."Twenty" or "Satu".."Dua Puluh") with tuned marimba chime. */
+  public playNumberVoice(rawNum: string | number, lang: 'en' | 'id' = 'en'): void {
+    if (this.muted) return;
+    const nowMs = performance.now();
+    if (nowMs - this.lastLetterVoiceAt < 260) return;
+    this.lastLetterVoiceAt = nowMs;
+
+    const n = normalizeNumberValue(rawNum);
+    this.playEduChime(getNumberNoteFreq(n));
+    this.speakEdu(lang === 'id' ? getNumberWordId(n) : getNumberWordEn(n), lang);
+  }
+
+  /** Plays educational animal chime + expressive Web Audio animal shriek (100% recorded in Shorts). */
+  public playAnimalVoice(assetId: string, lang: 'en' | 'id' = 'en'): void {
+    if (this.muted) return;
+    const info = getAnimalEduInfo(assetId);
+    if (!info) {
+      this.playVocalReaction('animal', { priority: true });
+      return;
+    }
+    this.playEduChime(info.pitchHz * 1.5);
+    this.playVocalReaction('animal', { priority: true, distanceScale: 0.78 });
+    this.speakEdu(lang === 'id' ? info.voiceLineId : info.voiceLineEn, lang);
+  }
+
+  /** Speaks any short educational phrase (e.g. "Blue Dump Truck!", "Where is the Star?"). */
+  public playPhraseVoice(text: string, lang: 'en' | 'id' = 'en'): void {
+    if (this.muted || !text.trim()) return;
+    this.speakEdu(text, lang);
+  }
+
+  /** Sparkly rising arpeggio for Color Tunnel / Car Wash repaint events. */
+  public playTunnelWashChime(): void {
+    if (!this.started || !this.ctx || !this.masterGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    const bus = this.sfxGainNode ?? this.masterGain;
+    const freqs = [523.25, 659.25, 783.99, 987.77, 1318.5];
+    freqs.forEach((f, i) => {
+      if (!this.ctx || !this.masterGain) return;
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(f, now + i * 0.055);
+      gain.gain.setValueAtTime(0.001, now + i * 0.055);
+      gain.gain.linearRampToValueAtTime(0.24 * this.sfxVol * this.getChimeDuckFactor(), now + i * 0.055 + 0.012);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + i * 0.055 + 0.42);
+      osc.connect(gain);
+      gain.connect(bus);
+      this.sendEcho(gain, 0.28);
+      osc.start(now + i * 0.055);
+      osc.stop(now + i * 0.055 + 0.44);
+    });
+  }
+
+  /** Cheerful celebratory fanfare when viewer/driver finds the Quiz target. */
+  public playQuizSuccessFanfare(): void {
+    if (!this.started || !this.ctx || !this.masterGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    const bus = this.sfxGainNode ?? this.masterGain;
+    const freqs = [587.33, 739.99, 880, 1174.66];
+    freqs.forEach((f, i) => {
+      if (!this.ctx || !this.masterGain) return;
+      const osc = this.ctx.createOscillator();
+      const over = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(f, now + i * 0.07);
+      over.type = 'sine';
+      over.frequency.setValueAtTime(f * 2, now + i * 0.07);
+      gain.gain.setValueAtTime(0.28 * this.sfxVol * this.getChimeDuckFactor(), now + i * 0.07);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + i * 0.07 + 0.5);
+      osc.connect(gain);
+      over.connect(gain);
+      gain.connect(bus);
+      this.sendEcho(gain, 0.3);
+      osc.start(now + i * 0.07);
+      over.start(now + i * 0.07);
+      osc.stop(now + i * 0.07 + 0.52);
+      over.stop(now + i * 0.07 + 0.52);
+    });
+    this.playVocalReaction('cheer', { priority: true, distanceScale: 0.78 });
+  }
+
+  /** #29 Multi-language global TTS speech with music auto-ducking. */
+  public playGlobalSpeech(text: string, langCode: GlobalLangCode = 'en'): void {
+    if (this.muted || this.ttsSuppressed || !text.trim()) return;
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+    try {
+      const synth = window.speechSynthesis;
+      synth.cancel();
+      this.speechDuckUntil = performance.now() + 2600;
+      this.applyMusicDuckVolume();
+      const targetBcp = GLOBAL_LANGUAGES[langCode]?.bcp47 ?? 'en-US';
+      const prefix = targetBcp.split('-')[0].toLowerCase();
+      const utter = new SpeechSynthesisUtterance(text);
+      const voices = synth.getVoices();
+      const exact = voices.find((v) => v.lang.toLowerCase() === targetBcp.toLowerCase());
+      const matched = exact ?? voices.find((v) => v.lang.toLowerCase().startsWith(prefix));
+      if (matched) {
+        utter.voice = matched;
+        utter.lang = matched.lang;
+      } else {
+        utter.lang = targetBcp;
+      }
+      utter.volume = Math.max(0, Math.min(1, this.masterVol * Math.max(0.75, this.sfxVol) * 1.1));
+      utter.rate = 0.94;
+      utter.pitch = 1.08;
+      utter.onend = () => {
+        this.speechDuckUntil = 0;
+        this.applyMusicDuckVolume();
+      };
+      utter.onerror = () => {
+        this.speechDuckUntil = 0;
+        this.applyMusicDuckVolume();
+      };
+      synth.speak(utter);
+    } catch {
+      // ignore restricted TTS environments
+    }
+  }
+
+  /** #25 Phonics voice: "A is for Apple!" + tuned chime. */
+  public playPhonicsVoice(rawLetter: string, langCode: GlobalLangCode = 'en'): void {
+    if (this.muted) return;
+    const nowMs = performance.now();
+    if (nowMs - this.lastLetterVoiceAt < 300) return;
+    this.lastLetterVoiceAt = nowMs;
+    const info = getPhonicsInfo(rawLetter);
+    this.playEduChime(getLetterNoteFreq(info.letter));
+    this.playGlobalSpeech(info.speechLine, langCode === 'id' ? 'en' : langCode);
+  }
+
+  /** #23 Color Sorting Garage celebration chime. */
+  public playGarageSuccessChime(): void {
+    if (!this.started || !this.ctx || !this.masterGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    const bus = this.sfxGainNode ?? this.masterGain;
+    const notes = [523.25, 659.25, 783.99, 1046.5, 1318.5];
+    notes.forEach((f, idx) => {
+      if (!this.ctx || !this.masterGain) return;
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(f, now + idx * 0.06);
+      gain.gain.setValueAtTime(0.26 * this.sfxVol * this.getChimeDuckFactor(), now + idx * 0.06);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.06 + 0.44);
+      osc.connect(gain);
+      gain.connect(bus);
+      this.sendEcho(gain, 0.28);
+      osc.start(now + idx * 0.06);
+      osc.stop(now + idx * 0.06 + 0.46);
+    });
+    this.playVocalReaction('cheer', { priority: true, distanceScale: 0.72 });
+  }
+
+  /** #24 Ascending marimba pop chime for Counting Physics Drop (1 → 20). */
+  public playCountPopChime(n: number): void {
+    if (!this.started || !this.ctx || !this.masterGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    const bus = this.sfxGainNode ?? this.masterGain;
+    const freq = getNumberNoteFreq(n);
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(freq * 0.85, now);
+    osc.frequency.exponentialRampToValueAtTime(freq * 1.15, now + 0.08);
+    gain.gain.setValueAtTime(0.28 * this.sfxVol * this.getChimeDuckFactor(), now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.28);
+    osc.connect(gain);
+    gain.connect(bus);
+    this.sendEcho(gain, 0.22);
+    osc.start(now);
+    osc.stop(now + 0.3);
+  }
+
+  /** #33 Cheerful short "Happy Birthday" Web Audio melody. */
+  public playBirthdaySongChime(): void {
+    if (!this.started || !this.ctx || !this.masterGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    const bus = this.sfxGainNode ?? this.masterGain;
+    const melody: [number, number][] = [
+      [261.63, 0.2], [261.63, 0.2], [293.66, 0.38], [261.63, 0.38], [349.23, 0.38], [329.63, 0.65],
+      [261.63, 0.2], [261.63, 0.2], [293.66, 0.38], [261.63, 0.38], [392.0, 0.38], [349.23, 0.7],
+    ];
+    let offset = 0;
+    for (const [freq, dur] of melody) {
+      if (!this.ctx || !this.masterGain) break;
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(freq * 2, now + offset);
+      gain.gain.setValueAtTime(0.001, now + offset);
+      gain.gain.linearRampToValueAtTime(0.24 * this.sfxVol * this.getChimeDuckFactor(), now + offset + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + offset + dur * 0.92);
+      osc.connect(gain);
+      gain.connect(bus);
+      this.sendEcho(gain, 0.24);
+      osc.start(now + offset);
+      osc.stop(now + offset + dur);
+      offset += dur;
+    }
+  }
+
+  /** Synthesized booming sky firework burst & crackle for Birthday Finale. */
+  public playFireworkBurst(): void {
+    if (!this.started || !this.ctx || !this.masterGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    const bus = this.sfxGainNode ?? this.masterGain;
+    const vol = this.sfxVol * this.getDuckFactor();
+    // Deep booming thump + crisp air crack
+    this.triggerSubKick(165, 32, 0.46, 0.72 * vol, 36);
+    this.triggerNoiseBurst('highpass', 1500, 420, 0.8, 0.24, 0.48 * vol, 0.34, 18);
+
+    // Sparkling crackle chimes high in the sky
+    const sparkleNotes = [1046.5, 1318.5, 1567.98, 1760, 2093];
+    sparkleNotes.forEach((f, idx) => {
+      if (!this.ctx || !this.masterGain) return;
+      const t = now + 0.04 + idx * 0.055;
+      const s = this.ctx.createOscillator();
+      const sg = this.ctx.createGain();
+      s.type = 'triangle';
+      s.frequency.setValueAtTime(f + Math.random() * 90, t);
+      sg.gain.setValueAtTime(0.001, t);
+      sg.gain.linearRampToValueAtTime(0.2 * vol, t + 0.01);
+      sg.gain.exponentialRampToValueAtTime(0.001, t + 0.34);
+      s.connect(sg);
+      sg.connect(bus);
+      this.sendEcho(sg, 0.3);
+      s.start(t);
+      s.stop(t + 0.36);
+    });
+  }
+
+  /** Thunderous multi-layer explosion boom (sub kick + blast crack + debris roar + echo) captured in recordings. */
+  public playExplosion(strength = 0.9, opts?: { priority?: boolean; distanceScale?: number }): void {
+    if (!this.started || !this.ctx || !this.masterGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    const priority = Boolean(opts?.priority);
+    const distScale = Math.max(0, Math.min(1, opts?.distanceScale ?? 1));
+    if (distScale <= 0.05) return;
+    if (!priority && (!shouldTriggerCooldown(this.lastExplosionSfxAt, now, 0.16) || this.activeExplosionVoices >= 3)) return;
+    if (priority && !shouldTriggerCooldown(this.lastExplosionSfxAt, now, 0.07)) return;
+    this.lastExplosionSfxAt = now;
+    this.activeExplosionVoices += 1;
+
+    const bus = this.sfxGainNode ?? this.masterGain;
+    const voiceAtten = 1 / Math.sqrt(this.activeExplosionVoices);
+    const s = Math.max(0.28, Math.min(1.0, strength)) * distScale * voiceAtten * this.sfxVol * this.getDuckFactor();
+
+    // Layer 1: Chest-shaking sub-bass drop (118Hz -> 22Hz) with soft overdrive
+    const sub = this.ctx.createOscillator();
+    const subGain = this.ctx.createGain();
+    sub.type = 'sawtooth';
+    sub.frequency.setValueAtTime(118, now);
+    sub.frequency.exponentialRampToValueAtTime(22, now + 0.62);
+    const lowFilter = this.ctx.createBiquadFilter();
+    lowFilter.type = 'lowpass';
+    lowFilter.frequency.setValueAtTime(340, now);
+    lowFilter.frequency.exponentialRampToValueAtTime(52, now + 0.58);
+    const shaper = this.ctx.createWaveShaper();
+    shaper.curve = this.getDriveCurve(48);
+    shaper.oversample = '2x';
+    subGain.gain.setValueAtTime(0.001, now);
+    subGain.gain.linearRampToValueAtTime(0.84 * s, now + 0.008);
+    subGain.gain.exponentialRampToValueAtTime(0.001, now + 0.66);
+    sub.connect(lowFilter);
+    lowFilter.connect(shaper);
+    shaper.connect(subGain);
+    subGain.connect(bus);
+    this.sendEcho(subGain, 0.28);
+    sub.onended = () => {
+      this.activeExplosionVoices = Math.max(0, this.activeExplosionVoices - 1);
+    };
+    sub.start(now);
+    sub.stop(now + 0.68);
+
+    // Layer 2: Supersonic initial blast crack
+    this.triggerNoiseBurst('highpass', 1100, 260, 0.7, 0.16, 0.62 * s, 0.24, 34);
+    // Layer 3: Roaring debris rumble tail
+    this.triggerNoiseBurst('lowpass', 2100, 150, 0.9, 0.74, 0.68 * s, 0.34, 42);
+
+    // Auto-trigger real Gemini AI blast/scream reaction on big explosions (no manual click needed!)
+    if (strength >= 0.62 && distScale >= 0.42 && shouldTriggerCooldown(this.lastAutoExplodeReactAt, now, 2.3)) {
+      this.lastAutoExplodeReactAt = now;
+      const pick = Math.random() < 0.52 ? 'blast' : 'scream';
+      this.playVocalReaction(pick, { priority: priority, distanceScale: Math.min(1, distScale + 0.15) });
+    }
+  }
+
+  /** Subtle warm fire crackle tick for burning vehicles. */
+  public playFireCrackle(): void {
+    if (!this.started || !this.ctx || !this.masterGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(190 + Math.random() * 240, now);
+    osc.frequency.exponentialRampToValueAtTime(70, now + 0.055);
+    gain.gain.setValueAtTime(0.04 * this.sfxVol, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.06);
+    osc.connect(gain);
+    gain.connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.065);
+  }
+
+  /** Alternating kids-safe emergency siren pulse for police car, fire truck, and ambulance. */
+  public playSirenPulse(kind: 'police_car' | 'fire_truck' | 'ambulance' = 'police_car'): void {
+    if (!this.started || !this.ctx || !this.masterGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = kind === 'fire_truck' ? 'triangle' : 'sine';
+    const lo = kind === 'fire_truck' ? 520 : kind === 'ambulance' ? 590 : 660;
+    const hi = kind === 'fire_truck' ? 760 : kind === 'ambulance' ? 840 : 940;
+    osc.frequency.setValueAtTime(lo, now);
+    osc.frequency.linearRampToValueAtTime(hi, now + 0.18);
+    osc.frequency.linearRampToValueAtTime(lo, now + 0.36);
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(0.055 * this.sfxVol * this.getDuckFactor(), now + 0.03);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.38);
+    osc.connect(gain);
+    gain.connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.4);
+  }
+
+  /** Pressurized water hose whoosh while a fire truck extinguishes flames. */
+  public playWaterSpray(): void {
+    if (!this.started || !this.ctx || !this.masterGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    if (now - this.lastWaterSfxAt < 0.16) return;
+    this.lastWaterSfxAt = now;
+    const bufLen = Math.floor(this.ctx.sampleRate * 0.18);
+    const buf = this.ctx.createBuffer(1, bufLen, this.ctx.sampleRate);
+    const ch = buf.getChannelData(0);
+    for (let i = 0; i < bufLen; i++) {
+      ch[i] = (Math.random() * 2 - 1) * 0.85;
+    }
+    const src = this.ctx.createBufferSource();
+    src.buffer = buf;
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.setValueAtTime(1650 + Math.random() * 350, now);
+    filter.Q.value = 0.85;
+    const gain = this.ctx.createGain();
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(0.06 * this.sfxVol * this.getDuckFactor(), now + 0.03);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.17);
+    src.connect(filter);
+    filter.connect(gain);
+    gain.connect(this.sfxGainNode ?? this.masterGain);
+    src.start(now);
+  }
+
+  /** Thunderous rolling sky rumble during lightning strikes. */
+  public playThunder(): void {
+    if (!this.started || !this.ctx || !this.masterGain || this.muted) return;
+    const vol = this.sfxVol * this.getDuckFactor();
+    this.triggerSubKick(92, 22, 1.1, 0.72 * vol, 32);
+    this.triggerNoiseBurst('highpass', 1400, 320, 0.7, 0.22, 0.44 * vol, 0.34, 24);
+    this.triggerNoiseBurst('lowpass', 320, 48, 0.8, 1.35, 0.65 * vol, 0.4, 28);
+  }
+
+  /** Multi-layer modern procedural weapon fire audio (sub kick + crack noise + drive + echo). */
+  public playWeaponFire(
+    kind: WeaponAudioKind,
+    opts?: { priority?: boolean; distanceScale?: number },
+  ): void {
+    if (!this.started || !this.ctx || !this.masterGain || this.muted) return;
+    if (kind === 'water_cannon') {
+      this.playWaterSpray();
+      return;
+    }
+    const now = this.ctx.currentTime;
+    const priority = Boolean(opts?.priority);
+    const distScale = Math.max(0, Math.min(1, opts?.distanceScale ?? 1));
+    if (distScale <= 0.05) return;
+    if (!priority && (!shouldTriggerCooldown(this.lastWeaponSfxAt, now, 0.08) || this.activeWeaponVoices >= 5)) return;
+    if (priority && !shouldTriggerCooldown(this.lastWeaponSfxAt, now, 0.045)) return;
+    this.lastWeaponSfxAt = now;
+    this.activeWeaponVoices += 1;
+
+    const voiceAtten = 1 / Math.sqrt(this.activeWeaponVoices);
+    const vol = this.sfxVol * this.getDuckFactor() * distScale * voiceAtten;
+    const spec = getWeaponLayerSpec(kind);
+    const bus = this.sfxGainNode ?? this.masterGain;
+
+    // Layer 1: Punchy sub-bass kick
+    this.triggerSubKick(
+      spec.subStartHz * (0.94 + Math.random() * 0.12),
+      spec.subEndHz,
+      spec.subDur,
+      spec.subGain * vol * 0.78,
+      Math.min(44, spec.driveAmount),
+    );
+
+    // Layer 2: Sharp noise transient crack / blast whoosh
+    this.triggerNoiseBurst(
+      spec.crackType,
+      spec.crackFreq * (0.92 + Math.random() * 0.16),
+      spec.crackEndFreq,
+      spec.crackQ,
+      spec.crackDur,
+      spec.crackGain * vol * 0.72,
+      spec.echoMix,
+      spec.driveAmount * 0.7,
+    );
+
+    // Layer 3: Waveshaped harmonic character body + slapback echo
+    const osc = this.ctx.createOscillator();
+    osc.type = spec.bodyWave;
+    osc.frequency.setValueAtTime(spec.bodyStartHz * (0.95 + Math.random() * 0.1), now);
+    if (spec.bodyMidHz !== undefined) {
+      osc.frequency.linearRampToValueAtTime(spec.bodyMidHz, now + spec.bodyDur * 0.35);
+    }
+    osc.frequency.exponentialRampToValueAtTime(Math.max(24, spec.bodyEndHz), now + spec.bodyDur);
+
+    const gain = this.ctx.createGain();
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(spec.bodyGain * vol * 0.72, now + 0.006);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + spec.bodyDur);
+
+    if (spec.driveAmount > 0) {
+      const shaper = this.ctx.createWaveShaper();
+      shaper.curve = this.getDriveCurve(spec.driveAmount);
+      shaper.oversample = '2x';
+      osc.connect(shaper);
+      shaper.connect(gain);
+    } else {
+      osc.connect(gain);
+    }
+    gain.connect(bus);
+    this.sendEcho(gain, spec.echoMix);
+    osc.onended = () => {
+      this.activeWeaponVoices = Math.max(0, this.activeWeaponVoices - 1);
+    };
+    osc.start(now);
+    osc.stop(now + Math.max(spec.bodyDur, 0.06) + 0.03);
+  }
+
+  public playUiClick(): void {
+    if (!this.started || !this.ctx || !this.masterGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.value = 540;
+    gain.gain.setValueAtTime(0.045 * this.sfxVol, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.06);
+    osc.connect(gain);
+    gain.connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.065);
+  }
+
+  public tickTurnSignal(active: boolean, elapsedSec: number): void {
+    if (!active || !this.started || !this.ctx || !this.masterGain || this.muted) return;
+    if (elapsedSec - this.lastTickTime >= 0.45) {
+      this.lastTickTime = elapsedSec;
+      const now = this.ctx.currentTime;
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = 'square';
+      osc.frequency.value = 780;
+      gain.gain.setValueAtTime(0.018 * this.sfxVol, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.025);
+      osc.connect(gain);
+      gain.connect(this.masterGain);
+      osc.start(now);
+      osc.stop(now + 0.03);
+    }
+  }
+
+  public attachMusicElement(el: HTMLAudioElement | null): void {
+    this.musicEl = el;
+    if (el) {
+      if (this.started) {
+        this.connectMusicElementToGraph(el);
+      } else {
+        el.muted = this.muted;
+        el.volume = clampVolumeUnit(this.musicVol * this.musicFade);
+      }
+    }
+  }
+
+  /** Plays a pure Web Audio preview (zero TTS) so users can test thunderous SFX & vocal reactions before recording. */
+  public playSfxPreview(
+    kind: 'shot' | 'explosion' | 'crash' | 'scream' | 'groan' | 'rage' | 'yelp' | 'cheer' | 'letter',
+  ): void {
+    this.unlock();
+    if (this.muted) return;
+    switch (kind) {
+      case 'shot':
+        this.playWeaponFire('bazoka_blok', { priority: true, distanceScale: 1 });
+        break;
+      case 'explosion':
+        this.playExplosion(1.0, { priority: true, distanceScale: 1 });
+        break;
+      case 'crash':
+        this.playCrash(1.0);
+        break;
+      case 'letter':
+        this.playEduChime(getLetterNoteFreq('A'));
+        break;
+      default:
+        this.playVocalReaction(kind, { priority: true, distanceScale: 1 });
+        break;
+    }
+  }
+
+  public dispose(): void {
+    this.setHorn(false);
+    try {
+      this.engineOsc?.stop();
+      this.engineSubOsc?.stop();
+      void this.ctx?.close();
+    } catch {
+      // ignore
+    }
+    this.ctx = null;
+    this.started = false;
+  }
+}
+
+export interface EngineAudioCandidate {
+  soundClass: EngineSoundClass;
+  speedAbs: number;
+  maxSpeed: number;
+  isCharacter?: boolean;
+}
+
+export interface ActiveEngineDecision {
+  active: boolean;
+  soundClass: EngineSoundClass;
+  speedAbs: number;
+  maxSpeed: number;
+}
+
+/**
+ * Picks the best WebM MediaRecorder MIME type with Opus audio support first
+ * so recorded videos always preserve synchronized sound.
+ */
+export function pickRecordMimeType(isSupported: (mime: string) => boolean): string {
+  const candidates = [
+    'video/webm;codecs=vp9,opus',
+    'video/webm;codecs=vp8,opus',
+    'video/webm;codecs=vp9',
+    'video/webm',
+  ];
+  for (const mime of candidates) {
+    if (isSupported(mime)) return mime;
+  }
+  return 'video/webm';
+}
+
+export interface RecordMimeSelection {
+  mimeType: string;
+  format: 'mp4' | 'webm';
+  fellBack: boolean;
+}
+
+/** Ordered MediaRecorder MIME candidates prioritizing genuine Canva-ready MP4 H.264/AAC first */
+export function getRecordMimeCandidates(preferredFormat: 'mp4' | 'webm'): string[] {
+  const mp4Candidates = [
+    'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
+    'video/mp4;codecs=avc1.4D401F,mp4a.40.2',
+    'video/mp4;codecs=avc1.640028,mp4a.40.2',
+    'video/mp4;codecs=avc1.42001E,mp4a.40.2',
+    'video/mp4;codecs=avc1,mp4a.40.2',
+    'video/mp4;codecs=avc1,opus',
+    'video/mp4;codecs=avc1',
+    'video/mp4;codecs=vp9,opus',
+    'video/mp4',
+  ];
+  const webmCandidates = [
+    'video/webm;codecs=vp9,opus',
+    'video/webm;codecs=vp8,opus',
+    'video/webm;codecs=vp9',
+    'video/webm',
+  ];
+  return preferredFormat === 'mp4' ? [...mp4Candidates, ...webmCandidates] : [...webmCandidates];
+}
+
+/**
+ * Picks the best supported MediaRecorder MIME type matching preferred format ('mp4' | 'webm').
+ * Never fakes an MP4 extension if the browser only supports WebM.
+ */
+export function pickRecordMimeTypeForFormat(
+  isSupported: (mime: string) => boolean,
+  preferredFormat: 'mp4' | 'webm',
+): RecordMimeSelection {
+  const candidates = getRecordMimeCandidates(preferredFormat);
+  for (const mime of candidates) {
+    if (isSupported(mime)) {
+      const actualFormat: 'mp4' | 'webm' = mime.startsWith('video/mp4') ? 'mp4' : 'webm';
+      return {
+        mimeType: mime,
+        format: actualFormat,
+        fellBack: preferredFormat === 'mp4' && actualFormat !== 'mp4',
+      };
+    }
+  }
+  return {
+    mimeType: 'video/webm',
+    format: 'webm',
+    fellBack: preferredFormat === 'mp4',
+  };
+}
+
+/**
+ * Unified engine sound arbiter across Manual, Spelling (Mode Eja/Baca),
+ * Auto-Track/Waypoints (RUN), and Rescue Story modes so autonomous vehicles
+ * always emit realistic engine RPM audio instead of going silent.
+ */
+export function resolveActiveEngineAudio(input: {
+  mode: 'editor' | 'play';
+  paused: boolean;
+  spellingActive: boolean;
+  spellingRunner?: EngineAudioCandidate | null;
+  rescueActive: boolean;
+  rescueActIndex?: number;
+  runActive: boolean;
+  autoRunMovers: EngineAudioCandidate[];
+  manualVehicle?: EngineAudioCandidate | null;
+}): ActiveEngineDecision {
+  if (input.mode !== 'play') {
+    return { active: false, soundClass: 'truck', speedAbs: 0, maxSpeed: 20 };
+  }
+  if (input.spellingActive && input.spellingRunner) {
+    if (input.paused) {
+      return {
+        active: false,
+        soundClass: input.spellingRunner.soundClass,
+        speedAbs: 0,
+        maxSpeed: Math.max(5, input.spellingRunner.maxSpeed),
+      };
+    }
+    return {
+      active: !input.spellingRunner.isCharacter,
+      soundClass: input.spellingRunner.soundClass,
+      speedAbs: Math.max(0.6, input.spellingRunner.speedAbs),
+      maxSpeed: Math.max(5, input.spellingRunner.maxSpeed),
+    };
+  }
+  if (input.rescueActive && !input.paused) {
+    const moving = (input.rescueActIndex ?? 0) > 0;
+    return {
+      active: true,
+      soundClass: 'truck',
+      speedAbs: moving ? 8.5 : 1.5,
+      maxSpeed: 18,
+    };
+  }
+  if (input.runActive && !input.paused && input.autoRunMovers.length > 0) {
+    let best = input.autoRunMovers[0];
+    for (let i = 1; i < input.autoRunMovers.length; i++) {
+      if (input.autoRunMovers[i].speedAbs > best.speedAbs) {
+        best = input.autoRunMovers[i];
+      }
+    }
+    if (!best.isCharacter) {
+      return {
+        active: true,
+        soundClass: best.soundClass,
+        speedAbs: Math.max(0.6, best.speedAbs),
+        maxSpeed: Math.max(5, best.maxSpeed),
+      };
+    }
+  }
+  if (input.manualVehicle && !input.manualVehicle.isCharacter) {
+    return {
+      active: true,
+      soundClass: input.manualVehicle.soundClass,
+      speedAbs: input.manualVehicle.speedAbs,
+      maxSpeed: Math.max(5, input.manualVehicle.maxSpeed),
+    };
+  }
+  return { active: false, soundClass: 'sedan', speedAbs: 0, maxSpeed: 20 };
+}
+
+export const _unusedVecRef = new THREE.Vector3();
