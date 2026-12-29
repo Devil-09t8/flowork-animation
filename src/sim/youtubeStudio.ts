@@ -24,6 +24,9 @@ export interface YouTubeMetaInput {
   birthdayName?: string;
   hasPlayground?: boolean;
   channelName?: string;
+  battleActive?: boolean;
+  battleMode?: string;
+  heroName?: string;
 }
 
 export interface ThumbnailTheme {
@@ -193,7 +196,31 @@ export function generateYouTubeMetadata(input: YouTubeMetaInput): YouTubeMetadat
   let title = '';
   let bodyIntro = '';
 
-  if (input.hasBirthday && input.birthdayName) {
+  if (input.battleActive) {
+    const hero = (input.heroName || 'HERO').trim().toUpperCase().slice(0, 18);
+    const modeTag = (input.battleMode || 'BATTLE').toUpperCase();
+    thumbnailBadge = modeTag === 'CHASE' ? 'POLICE CHASE' : 'EPIC BATTLE';
+    thumbnailHeadline =
+      input.lang === 'id'
+        ? modeTag === 'CHASE'
+          ? `${hero} KABUR!`
+          : `${hero} SERANG!`
+        : modeTag === 'CHASE'
+          ? `${hero} CHASE!`
+          : `${hero} BATTLE!`;
+    title =
+      input.lang === 'id'
+        ? modeTag === 'CHASE'
+          ? `🚨 Kejar-Kejaran Polisi! ${hero} Kabur Habis-Habisan 3D${isShorts ? ' #Shorts' : ''}`
+          : `🔥 Pertempuran Epik ${hero} di ${preset}! Siapa Menang?${isShorts ? ' #Shorts' : ''}`
+        : modeTag === 'CHASE'
+          ? `🚨 Police Chase! ${hero} High-Speed 3D Escape${isShorts ? ' #Shorts' : ''}`
+          : `🔥 Epic ${hero} 3D Battle in ${preset}! Who Wins?${isShorts ? ' #Shorts' : ''}`;
+    bodyIntro =
+      input.lang === 'id'
+        ? `Aksi penuh ledakan bersama ${hero} di arena ${preset}! Tulis jagoan favoritmu di komentar untuk episode battle berikutnya!`
+        : `Explosive 3D battle action starring ${hero} in ${preset}! Comment your favorite fighter for the next showdown!`;
+  } else if (input.hasBirthday && input.birthdayName) {
     const safeName = filterKidsSafeWords(input.birthdayName).words[0] ?? 'FRIEND';
     thumbnailBadge = 'BIRTHDAY';
     thumbnailHeadline =

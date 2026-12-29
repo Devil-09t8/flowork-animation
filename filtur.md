@@ -7,8 +7,8 @@
 ## 1. Ringkasan Audit & Tech Stack
 
 - **Total ukuran kode `src/`:** ~35.736 baris (`src/App.tsx`, `src/components/`, `src/engine/`, `src/sim/`)
-- **Plugin Modular:** **53** objek (`src/objects/*.ts`) + **13** peta (`9` standar + `4` preset YouTube Kids Live di `src/maps/*.ts`)
-- **Unit Test:** **20** file `*.test.ts` (`node:test` + `tsx`)
+- **Plugin Modular:** **56** objek (`src/objects/*.ts`) + **21** peta (`17` standar + `4` preset YouTube Kids Live di `src/maps/*.ts`)
+- **Unit Test:** **24** file `*.test.ts` (`node:test` + `tsx`)
 - **Framework:** React 19 + TypeScript + Vite 8 + Tailwind CSS v4 + `lucide-react`
 - **3D & Asset:** Three.js (`^0.188.0`), `GLTFLoader`, `OBJLoader`, `FBXLoader`, `JSZip`, procedural `CanvasTexture`, `RealisticVfxSystem`, `WeaponVisualSystem`
 - **Audio:** Web Audio API multi-layer (`sub + noise + drive + echo`) + **13 file WAV AI Gemini (`public/sfx/`)** + Web Speech API (`speechSynthesis`, *sedang dimigrasikan ke folder audio agar ikut terekam*) + *auto-ducking* non-crushing
@@ -263,7 +263,7 @@ Berisi 6 tab terintegrasi: **`Edukasi`**, **`Cerita & Pesta`**, **`Shorts & Scri
 
 ---
 
-## 12. Daftar 21 File Unit Test
+## 12. Daftar 24 File Unit Test
 - `src/engine/audio.test.ts`
 - `src/engine/recordOverlays.test.ts`
 - `src/sim/battle.test.ts`
@@ -271,7 +271,10 @@ Berisi 6 tab terintegrasi: **`Edukasi`**, **`Cerita & Pesta`**, **`Shorts & Scri
 - `src/sim/battleV4.test.ts`
 - `src/sim/battleVoices.test.ts`
 - `src/sim/carwash.test.ts`
+- `src/sim/challengeModes.test.ts`
 - `src/sim/edu.test.ts`
+- `src/sim/highlightReel.test.ts`
+- `src/sim/meleeDuel.test.ts`
 - `src/sim/musicLibrary.test.ts`
 - `src/sim/physics.test.ts`
 - `src/sim/playground.test.ts`
@@ -302,3 +305,33 @@ Ini fitur/kapabilitas yang **terverifikasi belum ada** di kode saat ini:
 9. **Ekspor `.MP4` Universal Lintas Browser:** Format `mp4` sudah didukung jika browser mendukung `MediaRecorder` H.264, **tetapi** di browser yang tidak mendukung (mis. sebagian Firefox/Linux) hasil tetap jatuh ke `.webm`; belum ada konverter/transcoder fallback (mis. FFmpeg.wasm atau server-side).
 10. **Persistensi Upload Musik Lokal ke IndexedDB:** File yang ditaruh di folder `public/music/` sudah otomatis terdeteksi & permanen, **tetapi** file yang di-upload manual via tombol *Tambah Lagu* masih tersimpan di memori tab (`URL.createObjectURL`) dan hilang saat refresh.
 
+---
+
+## 14. Fitur Roadmap yang Sudah Dieksekusi (Dipindahkan dari `ROADMAP.md`)
+
+### A. 8 Peta Baru (Total Sekarang 17 Standar + 4 Kids Live = 21 Peta)
+- **Pelabuhan Kontainer** (`pelabuhan_kontainer`) — Tumpukan kontainer warna-warni membentuk labirin perang Roblox, crane tinggi, dermaga laut, plus jalur truk trailer angkut barang.
+- **Gunung Berapi / Kawah Lava** (`gunung_berapi`) — Jembatan batu di atas sungai lava, bebatuan tajam untuk cover tembak, dan arena Boss Raksasa dengan kontras merah-oranye kuat.
+- **Kota Cyberpunk / Neon Malam** (`kota_cyberpunk`) — Jalanan aspal basah, gedung tinggi bercahaya neon, jembatan layang, serta gang sempit untuk kejar-kejaran gank motor dan duel malam.
+- **Gurun Ngarai / Tambang Batu** (`gurun_ngarai`) — Tebing merah tinggi ala Grand Canyon, terowongan tambang, dan jembatan kayu sempit untuk konvoi truk dump, excavator, dan tabrakan beruntun.
+- **Kota Terbengkalai / Apocalypse** (`kota_terbengkalai`) — Mobil rongsokan berjejer, barricade beton, dan jalan tol retak untuk mode Wave/Survival melawan monster dan rival.
+- **Kota Mini / Kompleks Sekolah** (`kota_mini`) — Jalanan rapi lengkap dengan zebra cross, rambu lalu lintas, sekolah, rumah sakit, pemadam, dan car wash.
+- **Taman Dino / Hutan Prasejarah** (`taman_dino`) — Pohon raksasa, air terjun, fosil/batu besar, serta hewan/dino besar untuk kuis *"Find It!"* dan kejar-kejaran off-road.
+- **Arena Bola Raksasa / Perosotan Pelangi** (`mega_ramp`) — Jalur lompat ekstrem panjang, gawang/rintangan warna, dan bola raksasa untuk konten Shorts *satisfying*.
+
+### B. Karakter, Kendaraan Tempur & Mode Perang
+- **5 Karakter Utama + Senjata & Kekuatan Unik:** Semua 5 karakter di tab `KARAKTER` bisa langsung menjadi `★ Utama` / `◆ Ke-2` di `Mode Tempur`: **Ninja Katana** (`ninja_unit`, koreografi lompat-bacok combo 3 jurus + tebasan X-cross cyan + postur tegak), **RoboCop Cyber** (`robot_unit`, armor polisi cyber + **Meriam Laser Plasma**), **Superhero Petir** (`citizen`, jubah merah + **Palu Petir Super** emas), **Karakter Roblox** (`roblox_avatar`, **Bazoka Blok**), dan **Monster Raksasa** (`monster_titan`, **Palu Magma Titan & Semburan Lava**).
+- **Mode *Vehicle Battle* (Perang Mobil, Truk & Tank):** `Mode Tempur` terbuka untuk semua kendaraan/truk/karakter dengan **Demolition Derby** (ring listrik mengecil + bonus *ramming damage* kendaraan berat) dan tombol 1 klik **`Convoy Escape`** (konvoi kawalan polisi/tank dikejar Boss Monster & Gank Motor).
+- **Boss Dengan *Skill* Khusus:** Serangan *telegraph* **ground slam & sweep lane**, ayunan **Palu Magma Titan**, lemparan bola lava terarah, plus skill **panggil 2 pasukan mini** otomatis saat HP turun ≤ 50%.
+- **Mode *Ninja vs Roblox* / *Melee Duel*:** Tombol 1 klik **`Melee Duel (Ninja vs Roblox)`** memunculkan arena duel 1v1 lengkap dengan *parry clash* (percikan emas, gelombang kejut, *thin slow-mo*, dan *dash knockback*).
+- **Kendaraan Tempur Baru:** **Tank Mini** (`tank_mini`, meriam lapis baja `tank_cannon`) dan **Truk Monster** (`monster_truck`, roda raksasa + gelombang kejut `monster_crush`) aktif di tab `KENDARAAN` & `Mode Tempur` (total **56 plugin objek**).
+
+### C. Format Shorts Viral (1 Klik di `RUN Lintasan`)
+- **`100 Rintangan`:** Menyusun jalur lurus 100 rintangan (cone funnel, gerbang pelangi, domino 2 baris, dinding peti + tong meledak, bola raksasa, dan palang finis) tepat di depan mobil utama.
+- **`Police Chase`:** Memunculkan 4 mobil polisi bersirine di belakang mobil/karakter utama dan mengaktifkan mode kejar-kejaran (`chase`) otomatis lengkap dengan Auto-Director kamera.
+- **`Elimination`:** Memunculkan 6 mobil/kendaraan di grid start + gerbang balap dengan HUD countdown; tiap 10 detik posisi paling belakang otomatis tereliminasi sampai tersisa 1 juara.
+
+### D. Otomasi Kreator
+- **Auto-Cut & Highlight Reel (`HighlightReelModal.tsx`, `highlightReel.ts`):** Merekam event aksi live (KO, ledakan, boss summon, parry, tabrakan keras), otomatis memilih 3 momen paling seru tanpa tumpang tindih, dan mengekspor chapter YouTube siap upload.
+- **Auto-Title, Deskripsi & Hashtag Pack:** Setiap selesai rekam & auto-download Shorts/YT, otomatis ikut mengunduh file `*-youtube-pack.txt` berisi judul viral, deskripsi, tag, dan hashtag sesuai mode (`Battle`, `Police Chase`, `Kids`, `Birthday`, atau `Playground`).
+- **Mode *VS Thumbnail* 1 Klik (`ThumbnailStudioModal.tsx`):** Tombol **`VS Split`** (layout diagonal biru vs merah + sambaran petir emas + emblem **`VS`** + tangkap frame kiri/kanan terpisah + nama kubu & judul otomatis).

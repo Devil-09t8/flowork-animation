@@ -452,8 +452,16 @@ export function isGankMotorAsset(obj: Pick<SceneObject, 'assetId'> | null | unde
   return obj?.assetId === 'gank_motor';
 }
 
-export function isBattleCombatant(obj: Pick<SceneObject, 'assetId'> | null | undefined): boolean {
-  return isHeroCharacter(obj) || isMonsterAsset(obj) || isGankMotorAsset(obj);
+export function isBattleCombatant(
+  obj: Pick<SceneObject, 'assetId' | 'battleTeam'> | null | undefined,
+): boolean {
+  return (
+    isHeroCharacter(obj) ||
+    isMonsterAsset(obj) ||
+    isGankMotorAsset(obj) ||
+    obj?.battleTeam === 'enemy' ||
+    obj?.battleTeam === 'hero'
+  );
 }
 
 /** True for any character, vehicle, or aircraft eligible to lead Mode Tempur (Vehicle Battle + Hero Battle). */
@@ -660,7 +668,7 @@ export function pickBattleTarget(
 
     if (mode === 'chase') {
       if (self.isMainHero) {
-        return isMonster || isGank || isRoblox;
+        return isMonster || isGank || isRoblox || c.battleTeam === 'enemy';
       }
       if (!settings.mutualFire) return false;
       return c.isMainHero;

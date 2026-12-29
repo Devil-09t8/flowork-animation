@@ -193,6 +193,10 @@ import {
   type BattleSettings,
   type BattleTargetCandidate,
 } from '../sim/battle.ts';
+import {
+  checkMeleeParryClash,
+  computeRammingDamageBonus,
+} from '../sim/meleeDuel.ts';
 import { createWeaponVisualSystem } from './weaponFx.ts';
 import { drawStudioOverlaysOnCanvas, type BattleCanvasHudData } from './recordOverlays.ts';
 import {
@@ -359,6 +363,12 @@ export interface SimulatorViewportProps {
   onWaveCleared?: (waveNumber: number) => void;
   onAirDropPickup?: () => void;
   onBossSummonMinions?: (bossPos: { x: number; y: number; z: number }) => void;
+  onHighlightEvent?: (
+    kind: 'ko' | 'explosion' | 'boss_summon' | 'parry' | 'ramming',
+    title: string,
+    detail: string,
+    timeSec: number,
+  ) => void;
 }
 
 const PAINT_COLORS = [
@@ -1665,6 +1675,8 @@ export const SimulatorViewport = forwardRef<SimulatorViewportHandle, SimulatorVi
       let battleHookDone = false;
       let battleHookTriggerAt = 0.55;
       let battleStartElapsed = 0;
+      let lastMeleeParryAt = -99;
+      let lastRamHighlightAt = -99;
       let battleNextAirDropAt = 4.2;
       let battleNextAirstrikeAt = 3.2;
       let battleChaseIdx = 0;
@@ -5754,6 +5766,16 @@ export const SimulatorViewport = forwardRef<SimulatorViewportHandle, SimulatorVi
                 cameraShake = Math.max(cameraShake, targetMeta.isBoss ? 0.55 : 0.34);
               }
             }
+            cur.onHighlightEvent?.(
+              shooterName === 'TONG PELEDAK' || isMeteor ? 'explosion' : 'ko',
+              `${shooterName} KO ${targetMeta.name}`,
+              targetMeta.isBoss
+                ? 'Boss berhasil ditumbangkan!'
+                : shooterName === 'TONG PELEDAK'
+                  ? 'Ledakan tong berantai spektakuler!'
+                  : `Eliminasi dramatis di menit aksi!`,
+              Math.max(0, clockElapsed - battleStartElapsed),
+            );
             const heroWTag = isMeteor
               ? 'METEOR'
               : wasSniperShot
@@ -6648,7 +6670,7 @@ export const SimulatorViewport = forwardRef<SimulatorViewportHandle, SimulatorVi
                       muzzleOffsetForward: host.muzzleOffsetForward,
                     };
                   })()
-                : isHero || isHeroCharacter(entry.meta) || isMonster || isGank || (entry.meta.weaponOverride && entry.meta.weaponOverride !== 'default')
+                : isHero || isHeroCharacter(entry.meta) || isMonster || isGank || entry.meta.assetId === 'police_car' || (entry.meta.weaponOverride && entry.meta.weaponOverride !== 'default')
                   ? getWeaponForObject(entry.meta)
                   : (() => {
                       const chosenId = pickRivalWeaponId(id);
@@ -6922,6 +6944,12 @@ export const SimulatorViewport = forwardRef<SimulatorViewportHandle, SimulatorVi
               cur.audioEngine.playVocalReaction('rage', { priority: true, distanceScale: 1 });
               cameraShake = Math.max(cameraShake, 0.45);
               cur.onBossSummonMinions?.({ x: bp.x, y: bp.y, z: bp.z });
+              cur.onHighlightEvent?.(
+                'boss_summon',
+                'BOSS SUMMON: Pasukan Mini!',
+                `${bossEnt.meta.name} mengamuk di bawah 50% HP dan memanggil bantuan!`,
+                Math.max(0, clockElapsed - battleStartElapsed),
+              );
             }
             if (!activeBossTelegraph && clockElapsed - battleLastTelegraphAt >= 6.8) {
               activeBossTelegraph = createBossTelegraphAttack(
@@ -7063,18 +7091,34 @@ export const SimulatorViewport = forwardRef<SimulatorViewportHandle, SimulatorVi
                   Math.abs(dsB?.speed ?? 12),
                 );
                 if (ram.hit) {
+                  const heavyA = entA.meta.assetId === 'monster_truck' || entA.meta.assetId === 'tank_mini' || entA.meta.assetId === 'dump_truck';
+                  const heavyB = entB.meta.assetId === 'monster_truck' || entB.meta.assetId === 'tank_mini' || entB.meta.assetId === 'dump_truck';
+                  const spdA = Math.abs(dsA?.speed ?? 12);
+                  const spdB = Math.abs(dsB?.speed ?? 12);
+                  const relSpd = Math.hypot(spdA, spdB);
+                  const bonusToA = computeRammingDamageBonus(relSpd, heavyB);
+                  const bonusToB = computeRammingDamageBonus(relSpd, heavyA);
                   const pushDist = ram.knockback * dt * 0.9;
                   entA.rig.root.position.x -= ram.nx * pushDist;
                   entA.rig.root.position.z -= ram.nz * pushDist;
                   entB.rig.root.position.x += ram.nx * pushDist;
                   entB.rig.root.position.z += ram.nz * pushDist;
                   realisticVfx.emitSparks(entA.rig.root.position, 6, 0.9);
-                  const dA = applyBattleDamage(bagA.hp, false, ram.damageToA * dt * 3, clockElapsed, BATTLE_RIVAL_RESPAWN_SEC, idA === heroId, getHpScale(entA.meta, idA));
-                  const dB = applyBattleDamage(bagB.hp, false, ram.damageToB * dt * 3, clockElapsed, BATTLE_RIVAL_RESPAWN_SEC, idB === heroId, getHpScale(entB.meta, idB));
+                  const dA = applyBattleDamage(bagA.hp, false, (ram.damageToA + bonusToA) * dt * 3, clockElapsed, BATTLE_RIVAL_RESPAWN_SEC, idA === heroId, getHpScale(entA.meta, idA));
+                  const dB = applyBattleDamage(bagB.hp, false, (ram.damageToB + bonusToB) * dt * 3, clockElapsed, BATTLE_RIVAL_RESPAWN_SEC, idB === heroId, getHpScale(entB.meta, idB));
                   bagA.hp = dA.nextHp;
                   bagA.respawnAt = dA.respawnAt;
                   bagB.hp = dB.nextHp;
                   bagB.respawnAt = dB.respawnAt;
+                  if (clockElapsed - lastRamHighlightAt > 4.5 && relSpd > 16) {
+                    lastRamHighlightAt = clockElapsed;
+                    cur.onHighlightEvent?.(
+                      'ramming',
+                      `Tabrakan Keras: ${entA.meta.name} vs ${entB.meta.name}`,
+                      `Benturan kecepatan tinggi memicu percikan api!`,
+                      Math.max(0, clockElapsed - battleStartElapsed),
+                    );
+                  }
                   if (dA.justKo) recordBattleKo(entA.meta, idA, idB, entB.meta.name, entA.rig.root.position, false);
                   if (dB.justKo) recordBattleKo(entB.meta, idB, idA, entA.meta.name, entB.rig.root.position, false);
                 }
@@ -7083,6 +7127,68 @@ export const SimulatorViewport = forwardRef<SimulatorViewportHandle, SimulatorVi
           } else {
             derbyRingMesh.visible = false;
             derbyWallMesh.visible = false;
+          }
+
+          // Melee Duel: Sword/hammer PARRY clash with golden sparks, thin slow-mo & dash knockback!
+          if (clockElapsed - lastMeleeParryAt >= 1.8) {
+            outerParry: for (let i = 0; i < combatantEntries.length; i++) {
+              const [idA, entA] = combatantEntries[i];
+              if (!entA.rig.root.visible) continue;
+              const isMeleeA =
+                entA.meta.assetId === 'ninja_unit' ||
+                entA.meta.assetId === 'roblox_avatar' ||
+                entA.meta.assetId === 'monster_unit';
+              if (!isMeleeA) continue;
+              const swingA = Boolean(ninjaSlashMap.get(idA) || ninjaLeapMap.get(idA));
+              if (!swingA) continue;
+              for (let j = i + 1; j < combatantEntries.length; j++) {
+                const [idB, entB] = combatantEntries[j];
+                if (!entB.rig.root.visible) continue;
+                const isMeleeB =
+                  entB.meta.assetId === 'ninja_unit' ||
+                  entB.meta.assetId === 'roblox_avatar' ||
+                  entB.meta.assetId === 'monster_unit';
+                if (!isMeleeB) continue;
+                const swingB =
+                  entB.meta.assetId !== 'ninja_unit' ||
+                  Boolean(ninjaSlashMap.get(idB) || ninjaLeapMap.get(idB));
+                const parry = checkMeleeParryClash({
+                  posA: entA.rig.root.position,
+                  posB: entB.rig.root.position,
+                  isSwingingA: swingA,
+                  isSwingingB: swingB,
+                  nowSec: clockElapsed,
+                  lastParryAtSec: lastMeleeParryAt,
+                });
+                if (parry.triggered) {
+                  lastMeleeParryAt = clockElapsed;
+                  const midVec = new THREE.Vector3(
+                    parry.midpoint.x,
+                    Math.max(entA.rig.root.position.y, entB.rig.root.position.y) + 1.6,
+                    parry.midpoint.z,
+                  );
+                  realisticVfx.emitSparks(midVec, 24, 1.55);
+                  weaponFx.spawnWave(new THREE.Vector3(midVec.x, midVec.y - 0.8, midVec.z), 7.5, 0.36, '#fde047');
+                  slowMoState = triggerSlowMo(midVec, parry.slowMoDurationSec);
+                  cameraShake = Math.max(cameraShake, 0.32);
+                  cur.audioEngine.playExplosion(0.28, { priority: true, distanceScale: 0.9 });
+                  const dx = entB.rig.root.position.x - entA.rig.root.position.x;
+                  const dz = entB.rig.root.position.z - entA.rig.root.position.z;
+                  const len = Math.hypot(dx, dz) || 1;
+                  entA.rig.root.position.x -= (dx / len) * parry.knockbackDist;
+                  entA.rig.root.position.z -= (dz / len) * parry.knockbackDist;
+                  entB.rig.root.position.x += (dx / len) * parry.knockbackDist;
+                  entB.rig.root.position.z += (dz / len) * parry.knockbackDist;
+                  cur.onHighlightEvent?.(
+                    'parry',
+                    `PARRY CLASH! ${entA.meta.name} vs ${entB.meta.name}`,
+                    'Benturan senjata memicu percikan emas & slow-mo!',
+                    Math.max(0, clockElapsed - battleStartElapsed),
+                  );
+                  break outerParry;
+                }
+              }
+            }
           }
 
           // Battle v4: King of the Hill / Capture Zone Mode

@@ -65,6 +65,12 @@ interface RunPanelProps {
   recordResolution?: RecordResolution;
   onChangeRecordResolution?: (res: RecordResolution) => void;
   onOpenAudioPanel?: () => void;
+  onStartObstacleChallenge?: () => void;
+  onStartPoliceChase?: () => void;
+  onStartEliminationRace?: () => void;
+  onStartConvoyEscape?: () => void;
+  onStartMeleeDuel?: () => void;
+  onOpenHighlightReel?: () => void;
 }
 
 export function RunPanel({
@@ -113,6 +119,12 @@ export function RunPanel({
   recordResolution,
   onChangeRecordResolution,
   onOpenAudioPanel,
+  onStartObstacleChallenge,
+  onStartPoliceChase,
+  onStartEliminationRace,
+  onStartConvoyEscape,
+  onStartMeleeDuel,
+  onOpenHighlightReel,
 }: RunPanelProps) {
   const [collapsed, setCollapsed] = useState(false);
   const dragRef = useRef<{ ox: number; oy: number } | null>(null);
@@ -388,6 +400,76 @@ export function RunPanel({
               className="accent-sky-500 cursor-pointer"
             />
           </label>
+
+          {(onStartObstacleChallenge || onStartPoliceChase || onStartEliminationRace || onStartConvoyEscape || onStartMeleeDuel) && (
+            <div className="pt-1.5 border-t border-slate-700/50 space-y-1">
+              <div className="text-[10px] font-bold uppercase tracking-wider text-rose-300">
+                Shorts Viral (1 Klik)
+              </div>
+              <div className="grid grid-cols-2 gap-1">
+                {onStartObstacleChallenge && (
+                  <button
+                    type="button"
+                    onClick={onStartObstacleChallenge}
+                    className="py-1.5 px-1.5 rounded bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-400 hover:to-orange-400 text-slate-950 text-[10px] font-extrabold cursor-pointer transition-colors"
+                    title="Susun 100 rintangan domino, bola & tong meledak di depan mobil utama"
+                  >
+                    100 Rintangan
+                  </button>
+                )}
+                {onStartPoliceChase && (
+                  <button
+                    type="button"
+                    onClick={onStartPoliceChase}
+                    className="py-1.5 px-1.5 rounded bg-gradient-to-r from-sky-500 to-rose-500 hover:from-sky-400 hover:to-rose-400 text-white text-[10px] font-extrabold cursor-pointer transition-colors"
+                    title="Spawn 4 mobil polisi bersirine mengejar pemeran utama"
+                  >
+                    Police Chase
+                  </button>
+                )}
+                {onStartEliminationRace && (
+                  <button
+                    type="button"
+                    onClick={onStartEliminationRace}
+                    className="py-1.5 px-1.5 rounded bg-gradient-to-r from-fuchsia-500 to-pink-500 hover:from-fuchsia-400 hover:to-pink-400 text-white text-[10px] font-extrabold cursor-pointer transition-colors"
+                    title="6 mobil balapan; tiap 10 detik posisi terakhir tereliminasi!"
+                  >
+                    Elimination
+                  </button>
+                )}
+                {onStartConvoyEscape && (
+                  <button
+                    type="button"
+                    onClick={onStartConvoyEscape}
+                    className="py-1.5 px-1.5 rounded bg-gradient-to-r from-rose-600 to-amber-500 hover:from-rose-500 hover:to-amber-400 text-white text-[10px] font-extrabold cursor-pointer transition-colors"
+                    title="Konvoi kawalan dikejar Boss Monster & Gank Motor menuju gerbang aman"
+                  >
+                    Convoy Escape
+                  </button>
+                )}
+                {onStartMeleeDuel && (
+                  <button
+                    type="button"
+                    onClick={onStartMeleeDuel}
+                    className="col-span-2 py-1.5 px-1.5 rounded bg-gradient-to-r from-cyan-500 to-indigo-500 hover:from-cyan-400 hover:to-indigo-400 text-white text-[10px] font-extrabold cursor-pointer transition-colors"
+                    title="Duel pedang 1v1 Ninja Katana vs Roblox Juara lengkap efek parry & slow-mo"
+                  >
+                    Melee Duel (Ninja vs Roblox)
+                  </button>
+                )}
+              </div>
+              {onOpenHighlightReel && (
+                <button
+                  type="button"
+                  onClick={onOpenHighlightReel}
+                  className="w-full py-1.5 px-2 rounded bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/45 text-amber-200 text-[10px] font-extrabold cursor-pointer transition-colors"
+                  title="Auto-Cut otomatis memilih 3 momen paling seru & siap ekspor chapter YouTube"
+                >
+                  Auto-Cut Highlight Reel
+                </button>
+              )}
+            </div>
+          )}
 
           {spelling &&
             playlists &&

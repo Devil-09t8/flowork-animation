@@ -123,15 +123,30 @@ import {
   type OperatorStateSnapshot,
 } from './components/RemoteOperatorView.tsx';
 import { ThumbnailStudioModal } from './components/ThumbnailStudioModal.tsx';
+import { HighlightReelModal } from './components/HighlightReelModal.tsx';
+import {
+  createHighlightEvent,
+  type HighlightEvent,
+  type HighlightEventKind,
+} from './sim/highlightReel.ts';
 import {
   buildPlaygroundShowcase,
   isPlaygroundAsset,
 } from './sim/playground.ts';
 import {
   drawYouTubeThumbnail,
+  formatMetadataTextFile,
   generateYouTubeMetadata,
   type YouTubeMetadata,
 } from './sim/youtubeStudio.ts';
+import {
+  buildConvoyEscapeLayout,
+  buildEliminationRaceLayout,
+  buildMeleeDuelLayout,
+  buildObstacleChallengeLayout,
+  buildPoliceChasePositions,
+  pickEliminationLastPlace,
+} from './sim/challengeModes.ts';
 import {
   fetchFolderMusicTracks,
   mergeFolderAndUploadedTracks,
@@ -675,6 +690,19 @@ export default function App() {
 
   // Pro Studio states (#22–#34, #37)
   const [globalLang, setGlobalLang] = useState<GlobalLangCode>('en');
+  const [highlightReelOpen, setHighlightReelOpen] = useState(false);
+  const [highlightEvents, setHighlightEvents] = useState<HighlightEvent[]>([]);
+  const highlightSeqRef = useRef(0);
+  const [elimRace, setElimRace] = useState<{
+    active: boolean;
+    racerIds: string[];
+    headingYaw: number;
+    secLeft: number;
+  }>({ active: false, racerIds: [], headingYaw: 0, secLeft: 10 });
+  const elimRaceRef = useRef(elimRace);
+  useEffect(() => {
+    elimRaceRef.current = elimRace;
+  }, [elimRace]);
   const [phonicsMode, setPhonicsMode] = useState(false);
   const [cartoonEyes, setCartoonEyes] = useState(false);
   const [countingDropActive, setCountingDropActive] = useState(false);
@@ -2763,6 +2791,331 @@ export default function App() {
     [terrain, showToast],
   );
 
+  const handleStartObstacleChallenge = useCallback(() => {
+    const hero = objects.find((o) => o.isMainVehicle) ?? objects.find((o) => o.interaction === 'vehicle');
+    if (!hero) {
+      showToast('Tambahkan atau pilih kendaraan/karakter Utama terlebih dahulu.');
+      return;
+    }
+    const arenaLimit = computeBattleArenaLimit(terrain.size, true);
+    const specs = buildObstacleChallengeLayout(
+      { x: hero.position.x, z: hero.position.z },
+      hero.rotationY ?? 0,
+      arenaLimit,
+    );
+    const spawned: SceneObject[] = [];
+    for (const s of specs) {
+      const y = sampleTerrainHeight(terrain, s.x, s.z);
+      const created = createSceneObjectFromCatalog(s.assetId, { x: s.x, y, z: s.z });
+      if (!created) continue;
+      spawned.push({
+        ...created,
+        name: s.name,
+        color: s.color,
+        scale: s.scale,
+        rotationY: s.rotationY,
+        isBattleProp: true,
+        isExplosiveBarrel: s.isExplosiveBarrel,
+      });
+    }
+    setObjects((prev) => [...prev.filter((o) => !o.isBattleProp), ...spawned]);
+    showToast(`${spawned.length} rintangan disusun di depan ${hero.name}! Gas pol!`);
+  }, [objects, terrain, showToast]);
+
+  const handleStartPoliceChase = useCallback(() => {
+    const hero = objects.find((o) => o.isMainVehicle) ?? objects.find((o) => o.interaction === 'vehicle');
+    if (!hero) {
+      showToast('Pilih mobil atau karakter Utama untuk dikejar polisi!');
+      return;
+    }
+    const arenaLimit = computeBattleArenaLimit(terrain.size, true);
+    const specs = buildPoliceChasePositions(
+      { x: hero.position.x, z: hero.position.z },
+      hero.rotationY ?? 0,
+      arenaLimit,
+      4,
+    );
+    const cops: SceneObject[] = [];
+    for (const s of specs) {
+      const y = sampleTerrainHeight(terrain, s.x, s.z);
+      const created = createSceneObjectFromCatalog('police_car', { x: s.x, y, z: s.z });
+      if (!created) continue;
+      cops.push({
+        ...created,
+        name: s.name,
+        color: s.color,
+        rotationY: s.rotationY,
+        battleTeam: 'enemy',
+        isMainVehicle: false,
+        isSecondaryVehicle: false,
+      });
+    }
+    setObjects((prev) => [
+      ...prev.filter((o) => !o.name.startsWith('Polisi Kejar ')),
+      ...cops,
+    ]);
+    setBattleSettings((b) => ({
+      ...b,
+      active: true,
+      battleMode: 'chase',
+      autoDirector: true,
+      mutualFire: true,
+    }));
+    showToast(`Police Chase aktif! ${cops.length} mobil polisi mengejar ${hero.name}!`);
+  }, [objects, terrain, showToast]);
+
+  const handleStartEliminationRace = useCallback(() => {
+    const hero = objects.find((o) => o.isMainVehicle) ?? objects.find((o) => o.interaction === 'vehicle');
+    const originPos = hero ? { x: hero.position.x, z: hero.position.z } : { x: 0, z: 0 };
+    const headingYaw = hero?.rotationY ?? 0;
+    const arenaLimit = computeBattleArenaLimit(terrain.size, true);
+    const { racers, props } = buildEliminationRaceLayout(originPos, headingYaw, arenaLimit);
+
+    const spawnedRacers: SceneObject[] = [];
+    for (let i = 0; i < racers.length; i++) {
+      const s = racers[i];
+      const y = sampleTerrainHeight(terrain, s.x, s.z);
+      const created = createSceneObjectFromCatalog(s.assetId, { x: s.x, y, z: s.z });
+      if (!created) continue;
+      spawnedRacers.push({
+        ...created,
+        name: s.name,
+        color: s.color,
+        scale: s.scale,
+        rotationY: s.rotationY,
+        isMainVehicle: i === 0,
+        isSecondaryVehicle: false,
+        battleTeam: undefined,
+      });
+    }
+    const spawnedProps: SceneObject[] = [];
+    for (const s of props) {
+      const y = sampleTerrainHeight(terrain, s.x, s.z);
+      const created = createSceneObjectFromCatalog(s.assetId, { x: s.x, y, z: s.z });
+      if (!created) continue;
+      spawnedProps.push({
+        ...created,
+        name: s.name,
+        color: s.color,
+        scale: s.scale,
+        rotationY: s.rotationY,
+        isBattleProp: true,
+      });
+    }
+
+    setObjects((prev) => [
+      ...prev
+        .filter((o) => !o.isBattleProp && !o.name.startsWith('Pembalap '))
+        .map((o) => (o.isMainVehicle ? { ...o, isMainVehicle: false } : o)),
+      ...spawnedProps,
+      ...spawnedRacers,
+    ]);
+    setRunSettings((r) => ({ ...r, autoTraffic: true, paused: false }));
+    setElimRace({
+      active: spawnedRacers.length > 1,
+      racerIds: spawnedRacers.map((r) => r.id),
+      headingYaw,
+      secLeft: 10,
+    });
+    setMode('play');
+    showToast(`Elimination Race dimulai! ${spawnedRacers.length} pembalap — tiap 10 detik posisi terakhir gugur!`);
+  }, [objects, terrain, showToast]);
+
+  useEffect(() => {
+    if (!elimRace.active) return;
+    const timer = window.setInterval(() => {
+      const cur = elimRaceRef.current;
+      if (!cur.active) return;
+      if (cur.secLeft > 1) {
+        setElimRace((prev) => (prev.active ? { ...prev, secLeft: prev.secLeft - 1 } : prev));
+        return;
+      }
+      const liveSnapshot = viewportRef.current?.getObjectsLiveSnapshot() ?? objects;
+      const alive = cur.racerIds
+        .map((id) => liveSnapshot.find((o) => o.id === id))
+        .filter((o): o is SceneObject => Boolean(o));
+      const loserPick = pickEliminationLastPlace(
+        alive.map((o) => ({ id: o.id, x: o.position.x, z: o.position.z })),
+        cur.headingYaw,
+      );
+      if (!loserPick) {
+        const winnerName = alive[0]?.name ?? 'Juara';
+        showToast(`JUARA ELIMINATION RACE: ${winnerName}!`);
+        setElimRace({ active: false, racerIds: [], headingYaw: cur.headingYaw, secLeft: 0 });
+        return;
+      }
+      const loserObj = alive.find((o) => o.id === loserPick.id);
+      const remaining = alive.filter((o) => o.id !== loserPick.id);
+      setObjects((prev) => prev.filter((o) => o.id !== loserPick.id));
+      if (remaining.length <= 1) {
+        const winnerName = remaining[0]?.name ?? 'Juara';
+        showToast(`ELIMINASI! ${loserObj?.name ?? 'Pembalap'} gugur! JUARA: ${winnerName}!`);
+        setElimRace({ active: false, racerIds: [], headingYaw: cur.headingYaw, secLeft: 0 });
+      } else {
+        showToast(`ELIMINASI! ${loserObj?.name ?? 'Pembalap'} gugur! Tersisa ${remaining.length} pembalap!`);
+        setElimRace({
+          active: true,
+          racerIds: remaining.map((o) => o.id),
+          headingYaw: cur.headingYaw,
+          secLeft: 10,
+        });
+      }
+    }, 1000);
+    return () => window.clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [elimRace.active, showToast]);
+
+  const handleHighlightEvent = useCallback(
+    (kind: HighlightEventKind, title: string, detail: string, timeSec: number) => {
+      highlightSeqRef.current += 1;
+      const ev = createHighlightEvent(
+        `hl_${highlightSeqRef.current}`,
+        kind,
+        timeSec,
+        title,
+        detail,
+      );
+      setHighlightEvents((prev) => [...prev.slice(-59), ev]);
+    },
+    [],
+  );
+
+  const handleStartConvoyEscape = useCallback(() => {
+    const hero = objects.find((o) => o.isMainVehicle) ?? objects.find((o) => o.interaction === 'vehicle');
+    if (!hero) {
+      showToast('Tambahkan atau pilih truk/kendaraan Utama untuk memimpin konvoi!');
+      return;
+    }
+    const arenaLimit = computeBattleArenaLimit(terrain.size, true);
+    const { escorts, pursuers, props } = buildConvoyEscapeLayout(
+      { x: hero.position.x, z: hero.position.z },
+      hero.rotationY ?? 0,
+      arenaLimit,
+    );
+    const toSceneObjs = (
+      specs: typeof escorts,
+      team?: 'hero' | 'enemy',
+      isProp = false,
+    ): SceneObject[] => {
+      const list: SceneObject[] = [];
+      for (const s of specs) {
+        const y = sampleTerrainHeight(terrain, s.x, s.z);
+        const created = createSceneObjectFromCatalog(s.assetId, { x: s.x, y, z: s.z });
+        if (!created) continue;
+        list.push({
+          ...created,
+          name: s.name,
+          color: s.color,
+          scale: s.scale,
+          rotationY: s.rotationY,
+          battleTeam: team,
+          isBattleProp: isProp,
+          isBoss: s.assetId === 'monster_unit',
+          isMainVehicle: false,
+          isSecondaryVehicle: false,
+        });
+      }
+      return list;
+    };
+    const spawnedEscorts = toSceneObjs(escorts, 'hero');
+    const spawnedPursuers = toSceneObjs(pursuers, 'enemy');
+    const spawnedProps = toSceneObjs(props, undefined, true);
+    setObjects((prev) => [
+      ...prev.filter(
+        (o) =>
+          !o.isBattleProp &&
+          !o.name.startsWith('Kawal Konvoi ') &&
+          !o.name.startsWith('Gank Pengejar ') &&
+          o.name !== 'Boss Pengejar Konvoi',
+      ),
+      ...spawnedProps,
+      ...spawnedEscorts,
+      ...spawnedPursuers,
+    ]);
+    setBattleSettings((b) => ({
+      ...b,
+      active: true,
+      battleMode: 'chase',
+      autoDirector: true,
+      mutualFire: true,
+    }));
+    setMode('play');
+    showToast(`Convoy Escape dimulai! 2 kawalan melindungi ${hero.name} dari Boss & Gank Motor!`);
+  }, [objects, terrain, showToast]);
+
+  const handleStartMeleeDuel = useCallback(() => {
+    const hero = objects.find((o) => o.isMainVehicle);
+    const anchor = hero ? { x: hero.position.x, z: hero.position.z } : { x: 0, z: 0 };
+    const yaw = hero?.rotationY ?? 0;
+    const arenaLimit = computeBattleArenaLimit(terrain.size, true);
+    const { ninja, roblox, props } = buildMeleeDuelLayout(anchor, yaw, arenaLimit);
+
+    const nCreated = createSceneObjectFromCatalog(ninja.assetId, {
+      x: ninja.x,
+      y: sampleTerrainHeight(terrain, ninja.x, ninja.z),
+      z: ninja.z,
+    });
+    const rCreated = createSceneObjectFromCatalog(roblox.assetId, {
+      x: roblox.x,
+      y: sampleTerrainHeight(terrain, roblox.x, roblox.z),
+      z: roblox.z,
+    });
+    const propObjs: SceneObject[] = [];
+    for (const s of props) {
+      const created = createSceneObjectFromCatalog(s.assetId, {
+        x: s.x,
+        y: sampleTerrainHeight(terrain, s.x, s.z),
+        z: s.z,
+      });
+      if (!created) continue;
+      propObjs.push({
+        ...created,
+        name: s.name,
+        color: s.color,
+        scale: s.scale,
+        rotationY: s.rotationY,
+        isBattleProp: true,
+      });
+    }
+    if (!nCreated || !rCreated) return;
+    const ninjaObj: SceneObject = {
+      ...nCreated,
+      name: ninja.name,
+      color: ninja.color,
+      scale: ninja.scale,
+      rotationY: ninja.rotationY,
+      isMainVehicle: true,
+      battleTeam: 'hero',
+    };
+    const robloxObj: SceneObject = {
+      ...rCreated,
+      name: roblox.name,
+      color: roblox.color,
+      scale: roblox.scale,
+      rotationY: roblox.rotationY,
+      isMainVehicle: false,
+      battleTeam: 'enemy',
+    };
+    setObjects((prev) => [
+      ...prev
+        .filter((o) => !o.isBattleProp && o.name !== 'Ninja Katana' && o.name !== 'Roblox Juara')
+        .map((o) => (o.isMainVehicle ? { ...o, isMainVehicle: false } : o)),
+      ...propObjs,
+      ninjaObj,
+      robloxObj,
+    ]);
+    setBattleSettings((b) => ({
+      ...b,
+      active: true,
+      battleMode: 'ffa',
+      autoDirector: true,
+      mutualFire: true,
+      killCamSlowMo: true,
+    }));
+    setMode('play');
+    showToast('MELEE DUEL: Ninja Katana vs Roblox Juara — Parry & Slow-Mo aktif!');
+  }, [objects, terrain, showToast]);
+
   const handleShuffleBattleZone = useCallback(
     (zoneOverride?: BattleZoneId) => {
       const hero = objects.find((o) => o.isMainVehicle && canBeBattleHero(o));
@@ -3182,6 +3535,7 @@ export default function App() {
         onFocusedObjectChange={setLiveFocusedObj}
         onVideoSaved={(clip) => {
           const hasPlayground = objects.some((o) => isPlaygroundAsset(o.assetId));
+          const activeHeroObj = objects.find((o) => o.isMainVehicle);
           const ytMeta = generateYouTubeMetadata({
             clipName: clip.name,
             wordsRaw: spelling.rawInput,
@@ -3193,6 +3547,9 @@ export default function App() {
             birthdayName: birthdaySettings.childName,
             hasPlayground,
             channelName: brandingSettings.channelName,
+            battleActive: battleSettings.active,
+            battleMode: battleSettings.battleMode,
+            heroName: activeHeroObj?.name,
           });
           const rawFrame = viewportRef.current?.captureThumbnail();
           const saveWithThumb = (thumbUrl?: string) => {
@@ -3219,6 +3576,21 @@ export default function App() {
               document.body.appendChild(a);
               a.click();
               window.setTimeout(() => a.remove(), 250);
+              // Also auto-download companion YouTube Title/Description/Hashtags pack (.txt)
+              const txtBlob = new Blob([formatMetadataTextFile(ytMeta)], {
+                type: 'text/plain;charset=utf-8',
+              });
+              const txtUrl = URL.createObjectURL(txtBlob);
+              const ta = document.createElement('a');
+              ta.href = txtUrl;
+              ta.download = `${safeBase}-youtube-pack.txt`;
+              ta.rel = 'noopener';
+              document.body.appendChild(ta);
+              ta.click();
+              window.setTimeout(() => {
+                ta.remove();
+                URL.revokeObjectURL(txtUrl);
+              }, 800);
               // Keep background music & AudioContext alive after browser download completes
               restoreMusicAfterDownload();
               window.setTimeout(() => restoreMusicAfterDownload(), 350);
@@ -3335,6 +3707,7 @@ export default function App() {
         onWaveCleared={handleWaveCleared}
         onAirDropPickup={handleAirDropPickup}
         onBossSummonMinions={handleBossSummonMinions}
+        onHighlightEvent={handleHighlightEvent}
       />
 
       {/* Optional Tilt-Shift Miniature Vignette Overlay */}
@@ -3748,6 +4121,12 @@ export default function App() {
           recordResolution={recordResolution}
           onChangeRecordResolution={setRecordResolution}
           onOpenAudioPanel={() => setAudioOpen((v) => !v)}
+          onStartObstacleChallenge={handleStartObstacleChallenge}
+          onStartPoliceChase={handleStartPoliceChase}
+          onStartEliminationRace={handleStartEliminationRace}
+          onStartConvoyEscape={handleStartConvoyEscape}
+          onStartMeleeDuel={handleStartMeleeDuel}
+          onOpenHighlightReel={() => setHighlightReelOpen(true)}
         />
       )}
 
@@ -4140,6 +4519,31 @@ export default function App() {
         onToast={showToast}
       />
 
+      <HighlightReelModal
+        open={highlightReelOpen}
+        events={highlightEvents}
+        sceneName={mapName}
+        onClear={() => setHighlightEvents([])}
+        onToast={showToast}
+        onClose={() => setHighlightReelOpen(false)}
+      />
+
+      {/* Elimination Race Countdown HUD */}
+      {elimRace.active && !liveSettings.active && (
+        <div className="fixed top-16 left-1/2 -translate-x-1/2 z-30 px-4 py-1.5 rounded-xl bg-rose-950/90 border border-rose-400/70 text-rose-100 text-xs font-extrabold shadow-2xl flex items-center gap-3 pointer-events-auto">
+          <span className="tracking-wider uppercase">
+            ELIMINATION · 00:{String(elimRace.secLeft).padStart(2, '0')} · {elimRace.racerIds.length} tersisa
+          </span>
+          <button
+            type="button"
+            onClick={() => setElimRace({ active: false, racerIds: [], headingYaw: 0, secLeft: 0 })}
+            className="px-2 py-0.5 rounded bg-slate-950/80 hover:bg-slate-900 text-rose-200 text-[10px] font-bold cursor-pointer"
+          >
+            Stop
+          </button>
+        </div>
+      )}
+
       {/* Track Drawing Banner */}
       {runSettings.drawingTrack && mode === 'editor' && !liveSettings.active && (
         <div className="fixed top-16 left-1/2 -translate-x-1/2 z-30 px-4 py-1.5 rounded-lg bg-sky-500 text-slate-950 text-xs font-bold shadow-xl flex items-center gap-3 pointer-events-auto">
@@ -4159,7 +4563,7 @@ export default function App() {
         <div
           role="status"
           className={`fixed left-1/2 -translate-x-1/2 z-40 text-center px-4 py-2 rounded-lg bg-[#101722]/96 border border-amber-500/50 text-xs font-medium text-slate-100 shadow-2xl pointer-events-none ${
-            mode === 'editor' ? 'bottom-[198px]' : recordAspect === '9:16' ? 'bottom-11' : 'bottom-6'
+            mode === 'editor' ? 'bottom-[198px]' : recordAspect === '9:16' ? 'bottom-11' : 'bottom-36'
           } ${
             recordAspect === '9:16'
               ? 'max-w-[min(calc(100vh*9/16-28px),90vw)]'

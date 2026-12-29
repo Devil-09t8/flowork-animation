@@ -71,3 +71,27 @@ test('generateVsMetadata creates dramatic VS Split titles and tags', () => {
   assert.ok(vsId.hashtags.includes('#Shorts'));
   assert.ok(vsId.tags.some((t) => t.includes('vs')));
 });
+
+test('generateYouTubeMetadata generates epic battle and police chase metadata packs', () => {
+  const bMeta = generateYouTubeMetadata({
+    lang: 'id',
+    aspect: '9:16',
+    presetName: 'Gunung Berapi',
+    battleActive: true,
+    battleMode: 'ffa',
+    heroName: 'Ninja Katana',
+  });
+  assert.ok(bMeta.title.includes('NINJA KATANA'));
+  assert.equal(bMeta.thumbnailBadge, 'EPIC BATTLE');
+  assert.ok(bMeta.hashtags.includes('#Shorts'));
+
+  const chaseMeta = generateYouTubeMetadata({
+    lang: 'id',
+    aspect: '9:16',
+    battleActive: true,
+    battleMode: 'chase',
+    heroName: 'Mobil Sport',
+  });
+  assert.ok(chaseMeta.title.includes('Polisi'));
+  assert.equal(chaseMeta.thumbnailBadge, 'POLICE CHASE');
+});
