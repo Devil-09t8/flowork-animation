@@ -165,6 +165,7 @@ import {
   computeBattleSpawnPositions,
   computeBattleZoneAnchor,
   computeWaveConfig,
+  canBeBattleHero,
   formatCountdownSec,
   isRobloxCharacter,
   pickHeroSkin,
@@ -1976,8 +1977,12 @@ export default function App() {
     [objects],
   );
   const isMainRoblox = isRobloxCharacter(mainRobloxObj);
+  const canBattleHero = canBeBattleHero(mainRobloxObj);
   const rivalRobloxCount = useMemo(
-    () => objects.filter((o) => o.assetId === 'roblox_avatar' && !o.isMainVehicle && o.visible).length,
+    () =>
+      objects.filter(
+        (o) => (o.assetId === 'roblox_avatar' || o.assetId === 'ninja_unit') && !o.isMainVehicle && o.visible,
+      ).length,
     [objects],
   );
   const monsterCountInScene = useMemo(
@@ -2019,11 +2024,41 @@ export default function App() {
     showToast('Karakter Roblox ditambahkan sebagai Utama! Mode Tempur siap.');
   }, [objects, terrain, showToast]);
 
+  const handleUseNinjaHero = useCallback(() => {
+    const existing = objects.find((o) => o.assetId === 'ninja_unit');
+    if (existing) {
+      setObjects((prev) => applyVehicleRole(prev, existing.id, 'primary'));
+      setSelectedId(existing.id);
+      viewportRef.current?.switchActiveVehicle(existing.id);
+      viewportRef.current?.focusObject(existing.id);
+      showToast(`${existing.name} dijadikan Utama! Pedang Katana siap.`);
+      return;
+    }
+    const pos = findClearSpawnPos(objects, { x: 2, z: 1 });
+    const y = sampleTerrainHeight(terrain, pos.x, pos.z);
+    const created = createSceneObjectFromCatalog('ninja_unit', { x: pos.x, y, z: pos.z });
+    if (!created) return;
+    const hero: SceneObject = {
+      ...created,
+      name: 'Ninja Katana Utama',
+      color: '#0f172a',
+      isMainVehicle: true,
+      isSecondaryVehicle: false,
+    };
+    setObjects((prev) => applyVehicleRole([...prev, hero], hero.id, 'primary'));
+    setSelectedId(hero.id);
+    window.setTimeout(() => {
+      viewportRef.current?.switchActiveVehicle(hero.id);
+      viewportRef.current?.focusObject(hero.id);
+    }, 120);
+    showToast('Ninja Katana ditambahkan sebagai Utama! Mode Tempur siap.');
+  }, [objects, terrain, showToast]);
+
   const handleSpawnRivalRoblox = useCallback(() => {
     const hero = objects.find((o) => o.isMainVehicle) ?? objects.find((o) => o.assetId === 'roblox_avatar');
     const arenaLimit = computeBattleArenaLimit(terrain.size, battleSettings.wideSpread);
     const existingPts = objects
-      .filter((o) => o.visible && (o.assetId === 'roblox_avatar' || o.assetId === 'monster_titan' || o.assetId === 'gank_motor'))
+      .filter((o) => o.visible && (o.assetId === 'roblox_avatar' || o.assetId === 'ninja_unit' || o.assetId === 'robot_unit' || o.assetId === 'citizen' || o.assetId === 'monster_titan' || o.assetId === 'gank_motor'))
       .map((o) => ({ x: o.position.x, z: o.position.z }));
     const spots = computeBattleSpawnPositions(hero ? hero.position : { x: 0, y: 0, z: 0 }, 1, arenaLimit, {
       palette: RIVAL_ROBLOX_COLORS,
@@ -2049,7 +2084,7 @@ export default function App() {
     const hero = objects.find((o) => o.isMainVehicle) ?? objects.find((o) => o.assetId === 'roblox_avatar');
     const arenaLimit = computeBattleArenaLimit(terrain.size, battleSettings.wideSpread);
     const existingPts = objects
-      .filter((o) => o.visible && (o.assetId === 'roblox_avatar' || o.assetId === 'monster_titan' || o.assetId === 'gank_motor'))
+      .filter((o) => o.visible && (o.assetId === 'roblox_avatar' || o.assetId === 'ninja_unit' || o.assetId === 'robot_unit' || o.assetId === 'citizen' || o.assetId === 'monster_titan' || o.assetId === 'gank_motor'))
       .map((o) => ({ x: o.position.x, z: o.position.z }));
     const spots = computeBattleSpawnPositions(hero ? hero.position : { x: 0, y: 0, z: 0 }, 1, arenaLimit, {
       palette: MONSTER_COLORS,
@@ -2077,7 +2112,7 @@ export default function App() {
     const hero = objects.find((o) => o.isMainVehicle) ?? objects.find((o) => o.assetId === 'roblox_avatar');
     const arenaLimit = computeBattleArenaLimit(terrain.size, battleSettings.wideSpread);
     const existingPts = objects
-      .filter((o) => o.visible && (o.assetId === 'roblox_avatar' || o.assetId === 'monster_titan' || o.assetId === 'gank_motor'))
+      .filter((o) => o.visible && (o.assetId === 'roblox_avatar' || o.assetId === 'ninja_unit' || o.assetId === 'robot_unit' || o.assetId === 'citizen' || o.assetId === 'monster_titan' || o.assetId === 'gank_motor'))
       .map((o) => ({ x: o.position.x, z: o.position.z }));
     const spots = computeBattleSpawnPositions(hero ? hero.position : { x: 0, y: 0, z: 0 }, 1, arenaLimit, {
       palette: GANK_MOTOR_COLORS,
@@ -2144,9 +2179,9 @@ export default function App() {
       weatherEffect?: SceneThemeEffect;
     }) => {
       audioEngine.unlock();
-      const hero = objects.find((o) => o.isMainVehicle && o.assetId === 'roblox_avatar');
+      const hero = objects.find((o) => o.isMainVehicle && canBeBattleHero(o));
       if (!hero) {
-        showToast('Pilih Karakter Roblox sebagai Utama terlebih dahulu.');
+        showToast('Pilih kendaraan atau karakter (Roblox/Ninja) sebagai Utama terlebih dahulu.');
         return;
       }
 
@@ -2181,7 +2216,7 @@ export default function App() {
           !(o.battleTeam === 'hero' && o.id !== hero.id),
       );
       const existingRivals = keptObjects.filter(
-        (o) => o.assetId === 'roblox_avatar' && o.id !== hero.id && o.visible,
+        (o) => (o.assetId === 'roblox_avatar' || o.assetId === 'ninja_unit') && o.id !== hero.id && o.visible,
       );
       const existingMonsters = keptObjects.filter((o) => o.assetId === 'monster_titan' && o.visible);
       const existingGanks = keptObjects.filter((o) => o.assetId === 'gank_motor' && o.visible);
@@ -2540,7 +2575,7 @@ export default function App() {
   const handleAirDropPickup = useCallback(() => {
     setObjects((prev) =>
       prev.map((o) => {
-        if (!o.isMainVehicle || o.assetId !== 'roblox_avatar') return o;
+        if (!o.isMainVehicle || !canBeBattleHero(o)) return o;
         const pool = HERO_SHORT_WEAPONS.filter((w) => w !== o.weaponOverride);
         const nextWeapon = pool[Math.floor(Math.random() * pool.length)] ?? HERO_SHORT_WEAPONS[0];
         return { ...o, weaponOverride: nextWeapon };
@@ -2624,9 +2659,9 @@ export default function App() {
   );
 
   const handleStartBatchBattleShorts = useCallback(() => {
-    const hero = objects.find((o) => o.isMainVehicle && o.assetId === 'roblox_avatar');
+    const hero = objects.find((o) => o.isMainVehicle && canBeBattleHero(o));
     if (!hero) {
-      showToast('Pilih Karakter Roblox sebagai Utama terlebih dahulu.');
+      showToast('Pilih kendaraan atau karakter (Roblox/Ninja) sebagai Utama terlebih dahulu.');
       return;
     }
     audioEngine.unlock();
@@ -2645,7 +2680,7 @@ export default function App() {
   const handleWaveCleared = useCallback(
     (finishedWave: number) => {
       const nextWave = finishedWave + 1;
-      const hero = objects.find((o) => o.isMainVehicle && o.assetId === 'roblox_avatar');
+      const hero = objects.find((o) => o.isMainVehicle && canBeBattleHero(o));
       if (!hero) return;
       const arenaLimit = computeBattleArenaLimit(terrain.size, battleSettings.wideSpread);
       const waveCfg = computeWaveConfig(nextWave);
@@ -2699,9 +2734,9 @@ export default function App() {
 
   const handleShuffleBattleZone = useCallback(
     (zoneOverride?: BattleZoneId) => {
-      const hero = objects.find((o) => o.isMainVehicle && o.assetId === 'roblox_avatar');
+      const hero = objects.find((o) => o.isMainVehicle && canBeBattleHero(o));
       if (!hero) {
-        showToast('Pilih Karakter Roblox sebagai Utama terlebih dahulu.');
+        showToast('Pilih kendaraan atau karakter (Roblox/Ninja) sebagai Utama terlebih dahulu.');
         return;
       }
       const req = zoneOverride ?? battleSettings.arenaZone ?? 'random';
@@ -2719,7 +2754,7 @@ export default function App() {
         (o) =>
           o.visible &&
           o.id !== hero.id &&
-          (o.assetId === 'roblox_avatar' || o.assetId === 'monster_titan' || o.assetId === 'gank_motor'),
+          (o.assetId === 'roblox_avatar' || o.assetId === 'ninja_unit' || o.assetId === 'robot_unit' || o.assetId === 'citizen' || o.assetId === 'monster_titan' || o.assetId === 'gank_motor'),
       );
       if (others.length > 0) {
         const spots = computeBattleSpawnPositions(heroNextPos, others.length, arenaLimit, {
@@ -3292,7 +3327,7 @@ export default function App() {
       )}
 
       {/* Battle Top Status HUD (custom username, HP bar, KO kills) + icon-only controls + Sniper crosshair */}
-      {battleSettings.active && battleHud && (
+      {mode === 'play' && battleSettings.active && battleHud && (
         <>
           <BattleGameHud
             state={{
@@ -3518,6 +3553,9 @@ export default function App() {
           onResetLayout={handleResetLayout}
           onToggleMode={() => {
             audioEngine.unlock();
+            if (mode === 'play' && battleSettings.active) {
+              handleStopBattle();
+            }
             setMode((m) => (m === 'editor' ? 'play' : 'editor'));
             setBrush((b) => ({ ...b, tool: 'none' }));
             setRunSettings((r) => ({ ...r, drawingTrack: false }));
@@ -3658,6 +3696,7 @@ export default function App() {
           onToggleQuiz={handleToggleQuiz}
           battle={battleSettings}
           isMainRoblox={isMainRoblox}
+          canBattleHero={canBattleHero}
           rivalCountInScene={rivalRobloxCount}
           monsterCountInScene={monsterCountInScene}
           gankCountInScene={gankCountInScene}
@@ -3665,6 +3704,7 @@ export default function App() {
           onStartBattle={handleStartBattle}
           onStopBattle={handleStopBattle}
           onUseRobloxHero={handleUseRobloxHero}
+          onUseNinjaHero={handleUseNinjaHero}
           onSpawnRival={handleSpawnRivalRoblox}
           onSpawnMonster={handleSpawnMonster}
           onSpawnGank={handleSpawnGankMotor}

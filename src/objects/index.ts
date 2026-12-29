@@ -33,27 +33,28 @@ import mod_28_letter_block from './letter_block.ts';
 import mod_29_light_jet from './light_jet.ts';
 import mod_30_monster_titan from './monster_titan.ts';
 import mod_31_mud_puddle from './mud_puddle.ts';
-import mod_32_number_block from './number_block.ts';
-import mod_33_oak_tree from './oak_tree.ts';
-import mod_34_physics_ball from './physics_ball.ts';
-import mod_35_pine_tree from './pine_tree.ts';
-import mod_36_police_car from './police_car.ts';
-import mod_37_prop_plane from './prop_plane.ts';
-import mod_38_ramp from './ramp.ts';
-import mod_39_ring_gate from './ring_gate.ts';
-import mod_40_road_strip from './road_strip.ts';
-import mod_41_roblox_avatar from './roblox_avatar.ts';
-import mod_42_robot_unit from './robot_unit.ts';
-import mod_43_rock_cluster from './rock_cluster.ts';
-import mod_44_shape_block from './shape_block.ts';
-import mod_45_sheep from './sheep.ts';
-import mod_46_sport_car from './sport_car.ts';
-import mod_47_street_lamp from './street_lamp.ts';
-import mod_48_suv_offroad from './suv_offroad.ts';
-import mod_49_swing_gate from './swing_gate.ts';
-import mod_50_traffic_cone from './traffic_cone.ts';
-import mod_51_trampoline from './trampoline.ts';
-import mod_52_wobble_bridge from './wobble_bridge.ts';
+import mod_32_ninja_unit from './ninja_unit.ts';
+import mod_33_number_block from './number_block.ts';
+import mod_34_oak_tree from './oak_tree.ts';
+import mod_35_physics_ball from './physics_ball.ts';
+import mod_36_pine_tree from './pine_tree.ts';
+import mod_37_police_car from './police_car.ts';
+import mod_38_prop_plane from './prop_plane.ts';
+import mod_39_ramp from './ramp.ts';
+import mod_40_ring_gate from './ring_gate.ts';
+import mod_41_road_strip from './road_strip.ts';
+import mod_42_roblox_avatar from './roblox_avatar.ts';
+import mod_43_robot_unit from './robot_unit.ts';
+import mod_44_rock_cluster from './rock_cluster.ts';
+import mod_45_shape_block from './shape_block.ts';
+import mod_46_sheep from './sheep.ts';
+import mod_47_sport_car from './sport_car.ts';
+import mod_48_street_lamp from './street_lamp.ts';
+import mod_49_suv_offroad from './suv_offroad.ts';
+import mod_50_swing_gate from './swing_gate.ts';
+import mod_51_traffic_cone from './traffic_cone.ts';
+import mod_52_trampoline from './trampoline.ts';
+import mod_53_wobble_bridge from './wobble_bridge.ts';
 
 export const OBJECT_MODULES: ObjectPlugin[] = [
   mod_0_ambulance,
@@ -88,25 +89,26 @@ export const OBJECT_MODULES: ObjectPlugin[] = [
   mod_29_light_jet,
   mod_30_monster_titan,
   mod_31_mud_puddle,
-  mod_32_number_block,
-  mod_33_oak_tree,
-  mod_34_physics_ball,
-  mod_35_pine_tree,
-  mod_36_police_car,
-  mod_37_prop_plane,
-  mod_38_ramp,
-  mod_39_ring_gate,
-  mod_40_road_strip,
-  mod_41_roblox_avatar,
-  mod_42_robot_unit,
-  mod_43_rock_cluster,
-  mod_44_shape_block,
-  mod_45_sheep,
-  mod_46_sport_car,
-  mod_47_street_lamp,
-  mod_48_suv_offroad,
-  mod_49_swing_gate,
-  mod_50_traffic_cone,
-  mod_51_trampoline,
-  mod_52_wobble_bridge,
+  mod_32_ninja_unit,
+  mod_33_number_block,
+  mod_34_oak_tree,
+  mod_35_physics_ball,
+  mod_36_pine_tree,
+  mod_37_police_car,
+  mod_38_prop_plane,
+  mod_39_ramp,
+  mod_40_ring_gate,
+  mod_41_road_strip,
+  mod_42_roblox_avatar,
+  mod_43_robot_unit,
+  mod_44_rock_cluster,
+  mod_45_shape_block,
+  mod_46_sheep,
+  mod_47_sport_car,
+  mod_48_street_lamp,
+  mod_49_suv_offroad,
+  mod_50_swing_gate,
+  mod_51_traffic_cone,
+  mod_52_trampoline,
+  mod_53_wobble_bridge,
 ];

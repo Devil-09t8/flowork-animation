@@ -18,7 +18,9 @@ export type WeaponArchetype =
   | 'lava_breath'
   | 'biker_smg'
   | 'sniper_rail'
-  | 'energy_bolt';
+  | 'energy_bolt'
+  | 'katana_slash'
+  | 'citizen_blaster';
 
 export interface WeaponSpec {
   assetId: string;
@@ -37,7 +39,7 @@ export interface WeaponSpec {
   color: string;
   muzzleOffsetY: number;
   muzzleOffsetForward: number;
-  mode: 'projectile' | 'dual_projectile' | 'homing' | 'radial_wave' | 'beam' | 'water_stream';
+  mode: 'projectile' | 'dual_projectile' | 'homing' | 'radial_wave' | 'beam' | 'water_stream' | 'melee_slash';
   effectKind: 'fire' | 'electric' | 'water' | 'heal' | 'kinetic' | 'sonic' | 'laser';
 }
 
@@ -306,21 +308,21 @@ export const VEHICLE_WEAPONS: Record<string, WeaponSpec> = {
   },
   robot_unit: {
     assetId: 'robot_unit',
-    vehicleName: 'Robot Studio',
+    vehicleName: 'RoboCop Cyber',
     weaponId: 'laser_beam',
-    weaponName: 'Sinar Laser Energi',
-    shortDesc: 'Tembakan laser lurus instan yang membakar & mendorong target.',
+    weaponName: 'Meriam Laser Plasma',
+    shortDesc: 'Sinar laser plasma lurus berdaya tembus tinggi yang membakar & menghempaskan musuh.',
     hotkey: WEAPON_HOTKEY,
-    cooldownSec: 0.55,
+    cooldownSec: 0.48,
     speed: 0,
     gravity: 0,
-    damage: 0.35,
-    knockback: 14,
-    blastRadius: 3.0,
-    ttlSec: 0.25,
+    damage: 0.62,
+    knockback: 26,
+    blastRadius: 4.5,
+    ttlSec: 0.3,
     color: '#f43f5e',
-    muzzleOffsetY: 1.8,
-    muzzleOffsetForward: 0.9,
+    muzzleOffsetY: 1.48,
+    muzzleOffsetForward: 1.45,
     mode: 'beam',
     effectKind: 'laser',
   },
@@ -368,19 +370,19 @@ export const VEHICLE_WEAPONS: Record<string, WeaponSpec> = {
     assetId: 'monster_titan',
     vehicleName: 'Monster Raksasa',
     weaponId: 'lava_breath',
-    weaponName: 'Semburan Lava',
-    shortDesc: 'Bola magma membara berledakan dahsyat yang menghempaskan musuh & kendaraan.',
+    weaponName: 'Palu Magma & Lava',
+    shortDesc: 'Hantaman Palu Magma Titan & bola lava raksasa yang memicu gelombang ledakan api dahsyat.',
     hotkey: WEAPON_HOTKEY,
-    cooldownSec: 0.9,
-    speed: 48,
-    gravity: 6.5,
-    damage: 0.65,
-    knockback: 36,
-    blastRadius: 9.2,
-    ttlSec: 3.1,
-    color: '#f97316',
-    muzzleOffsetY: 3.65,
-    muzzleOffsetForward: 2.1,
+    cooldownSec: 0.78,
+    speed: 52,
+    gravity: 5.5,
+    damage: 0.92,
+    knockback: 46,
+    blastRadius: 11.5,
+    ttlSec: 3.2,
+    color: '#ff5500',
+    muzzleOffsetY: 3.35,
+    muzzleOffsetForward: 2.35,
     mode: 'projectile',
     effectKind: 'fire',
   },
@@ -403,6 +405,46 @@ export const VEHICLE_WEAPONS: Record<string, WeaponSpec> = {
     muzzleOffsetForward: 2.0,
     mode: 'dual_projectile',
     effectKind: 'fire',
+  },
+  ninja_unit: {
+    assetId: 'ninja_unit',
+    vehicleName: 'Ninja Katana',
+    weaponId: 'katana_slash',
+    weaponName: 'Pedang Katana',
+    shortDesc: 'Tebasan pedang katana jarak dekat: lari lincah, lompat mendekat, dan bacok lawan tanpa menembak.',
+    hotkey: WEAPON_HOTKEY,
+    cooldownSec: 0.42,
+    speed: 0,
+    gravity: 0,
+    damage: 0.95,
+    knockback: 40,
+    blastRadius: 5.8,
+    ttlSec: 0.38,
+    color: '#38bdf8',
+    muzzleOffsetY: 1.55,
+    muzzleOffsetForward: 2.2,
+    mode: 'melee_slash',
+    effectKind: 'electric',
+  },
+  citizen: {
+    assetId: 'citizen',
+    vehicleName: 'Superhero Petir',
+    weaponId: 'citizen_blaster',
+    weaponName: 'Palu Petir Super',
+    shortDesc: 'Tembakan sambaran petir emas berkecepatan tinggi dengan gelombang kejut listrik.',
+    hotkey: WEAPON_HOTKEY,
+    cooldownSec: 0.38,
+    speed: 78,
+    gravity: 0.4,
+    damage: 0.64,
+    knockback: 30,
+    blastRadius: 5.6,
+    ttlSec: 2.2,
+    color: '#facc15',
+    muzzleOffsetY: 1.4,
+    muzzleOffsetForward: 1.35,
+    mode: 'projectile',
+    effectKind: 'electric',
   },
 };
 

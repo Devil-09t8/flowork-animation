@@ -11,9 +11,9 @@ import {
 import { ASSET_CATALOG, MAP_PRESETS } from './catalog.ts';
 import { KIDS_LIVE_PRESETS } from './kidsPresets.ts';
 
-test('src/objects registry auto-discovers all 53 self-contained object plugins', () => {
-  assert.equal(OBJECT_PLUGINS.length, 53);
-  assert.equal(OBJECT_PLUGIN_MAP.size, 53);
+test('src/objects registry auto-discovers all 54 self-contained object plugins', () => {
+  assert.equal(OBJECT_PLUGINS.length, 54);
+  assert.equal(OBJECT_PLUGIN_MAP.size, 54);
   assert.equal(ASSET_CATALOG.length, OBJECT_PLUGINS.length);
 
   const ids = new Set<string>();
@@ -27,14 +27,27 @@ test('src/objects registry auto-discovers all 53 self-contained object plugins',
   }
   assert.ok(OBJECT_PLUGIN_MAP.has('monster_titan'));
   assert.ok(OBJECT_PLUGIN_MAP.has('gank_motor'));
+  assert.ok(OBJECT_PLUGIN_MAP.has('ninja_unit'));
 });
 
-test('src/maps registry auto-discovers 9 standard maps and 4 kids live maps', () => {
-  assert.equal(MAP_PLUGINS.length, 13);
-  assert.equal(STANDARD_MAP_PLUGINS.length, 9);
+test('src/maps registry auto-discovers 17 standard maps and 4 kids live maps', () => {
+  assert.equal(MAP_PLUGINS.length, 21);
+  assert.equal(STANDARD_MAP_PLUGINS.length, 17);
   assert.equal(KIDS_MAP_PLUGINS.length, 4);
   assert.equal(MAP_PRESETS.length, STANDARD_MAP_PLUGINS.length);
   assert.equal(KIDS_LIVE_PRESETS.length, KIDS_MAP_PLUGINS.length);
+  for (const id of [
+    'pelabuhan_kontainer',
+    'gunung_berapi',
+    'kota_cyberpunk',
+    'gurun_ngarai',
+    'kota_terbengkalai',
+    'kota_mini',
+    'taman_dino',
+    'mega_ramp',
+  ]) {
+    assert.ok(getStandardMapPlugin(id), `Missing map plugin: ${id}`);
+  }
 
   for (const m of STANDARD_MAP_PLUGINS) {
     assert.equal(typeof m.buildObjects, 'function');

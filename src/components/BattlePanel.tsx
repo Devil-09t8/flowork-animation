@@ -1,4 +1,4 @@
-import { Clapperboard, Crosshair, Film, Map, Maximize2, Music2, Play, Plus, Repeat, Shuffle, Square, Swords, User, MapPin, Zap } from 'lucide-react';
+import { Clapperboard, Crosshair, Film, Map, Maximize2, Music2, Play, Plus, Repeat, Shuffle, Square, Swords, MapPin, Zap } from 'lucide-react';
 import {
   BATTLE_ZONES,
   clampRecordDurationSec,
@@ -14,6 +14,7 @@ import type { RecordResolution } from '../sim/types.ts';
 
 interface BattleControlsProps {
   isMainRoblox: boolean;
+  canBattleHero?: boolean;
   battle: BattleSettings;
   rivalCountInScene: number;
   monsterCountInScene?: number;
@@ -22,6 +23,7 @@ interface BattleControlsProps {
   onStartBattle: () => void;
   onStopBattle: () => void;
   onUseRobloxHero: () => void;
+  onUseNinjaHero?: () => void;
   onSpawnRival: () => void;
   onSpawnMonster?: () => void;
   onSpawnGank?: () => void;
@@ -57,6 +59,7 @@ const CAMERA_PRESETS: Array<{ id: BattleCameraPreset; label: string; title: stri
  */
 export function BattleControls({
   isMainRoblox,
+  canBattleHero = false,
   battle,
   rivalCountInScene,
   monsterCountInScene = 0,
@@ -64,7 +67,8 @@ export function BattleControls({
   onUpdate,
   onStartBattle,
   onStopBattle,
-  onUseRobloxHero,
+  onUseRobloxHero: _onUseRobloxHero,
+  onUseNinjaHero: _onUseNinjaHero,
   onSpawnRival,
   onSpawnMonster,
   onSpawnGank,
@@ -79,6 +83,7 @@ export function BattleControls({
 }: BattleControlsProps) {
   const activeCam: BattleCameraPreset = battle.cameraPreset ?? 'wide';
   const activeMode: BattleMode = battle.battleMode ?? 'ffa';
+  const battleReady = isMainRoblox || canBattleHero;
 
   return (
     <div className="pt-2 mt-2 border-t border-slate-600/35 space-y-1.5">
@@ -89,26 +94,18 @@ export function BattleControls({
             30×
           </span>
         </span>
-        {isMainRoblox && (
+        {battleReady && (
           <span className="text-[9px] font-mono-num font-bold text-slate-300">
             {rivalCountInScene}R · {monsterCountInScene}M · {gankCountInScene}G
           </span>
         )}
       </div>
 
-      {!isMainRoblox ? (
-        <div className="rounded-md bg-slate-900/75 border border-slate-700/60 p-2 space-y-1.5">
+      {!battleReady ? (
+        <div className="rounded-md bg-slate-900/75 border border-slate-700/60 p-2">
           <p className="text-[10px] leading-snug text-slate-400">
-            Pilih <span className="text-rose-200 font-semibold">Karakter Roblox</span> sebagai Utama untuk perang di pojok/samping/tengah map melawan Rival, <span className="text-orange-300 font-semibold">Monster</span> &amp; <span className="text-amber-300 font-semibold">Gank Motor</span>.
+            Pilih kendaraan atau karakter mana saja dari dock bawah sebagai <span className="text-emerald-200 font-semibold">★ Utama</span> untuk langsung masuk Mode Tempur.
           </p>
-          <button
-            type="button"
-            onClick={onUseRobloxHero}
-            className="w-full flex items-center justify-center gap-1.5 py-1.5 rounded bg-rose-500/20 hover:bg-rose-500/30 border border-rose-400/40 text-[10px] font-bold text-rose-100 cursor-pointer transition-colors"
-          >
-            <User className="w-3 h-3" />
-            <span>Pakai Roblox Utama</span>
-          </button>
         </div>
       ) : (
         <div className="space-y-1.5">

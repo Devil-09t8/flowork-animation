@@ -45,6 +45,7 @@ interface RunPanelProps {
   onToggleQuiz?: () => void;
   battle?: BattleSettings;
   isMainRoblox?: boolean;
+  canBattleHero?: boolean;
   rivalCountInScene?: number;
   monsterCountInScene?: number;
   gankCountInScene?: number;
@@ -52,6 +53,7 @@ interface RunPanelProps {
   onStartBattle?: () => void;
   onStopBattle?: () => void;
   onUseRobloxHero?: () => void;
+  onUseNinjaHero?: () => void;
   onSpawnRival?: () => void;
   onSpawnMonster?: () => void;
   onSpawnGank?: () => void;
@@ -91,6 +93,7 @@ export function RunPanel({
   onToggleQuiz,
   battle,
   isMainRoblox = false,
+  canBattleHero = false,
   rivalCountInScene = 0,
   monsterCountInScene = 0,
   gankCountInScene = 0,
@@ -98,6 +101,7 @@ export function RunPanel({
   onStartBattle,
   onStopBattle,
   onUseRobloxHero,
+  onUseNinjaHero,
   onSpawnRival,
   onSpawnMonster,
   onSpawnGank,
@@ -219,6 +223,7 @@ export function RunPanel({
           {battle && onBattleUpdate && onStartBattle && onStopBattle && onUseRobloxHero && onSpawnRival && (
             <BattleControls
               isMainRoblox={isMainRoblox}
+              canBattleHero={canBattleHero}
               battle={battle}
               rivalCountInScene={rivalCountInScene}
               monsterCountInScene={monsterCountInScene}
@@ -227,6 +232,7 @@ export function RunPanel({
               onStartBattle={onStartBattle}
               onStopBattle={onStopBattle}
               onUseRobloxHero={onUseRobloxHero}
+              onUseNinjaHero={onUseNinjaHero}
               onSpawnRival={onSpawnRival}
               onSpawnMonster={onSpawnMonster}
               onSpawnGank={onSpawnGank}

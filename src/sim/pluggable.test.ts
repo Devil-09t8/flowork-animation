@@ -184,8 +184,8 @@ test('all 4 kids live presets scatter lots of balls, boxes, trees, animals, and 
   }
 });
 
-test('all 9 standard map presets scatter lots of colorful balls, boxes, trees, animals, and people everywhere', () => {
-  assert.equal(MAP_PRESETS.length, 9);
+test('all 17 standard map presets scatter lots of colorful balls, boxes, trees, animals, and people everywhere', () => {
+  assert.equal(MAP_PRESETS.length, 17);
   for (const preset of MAP_PRESETS) {
     const objs = buildPresetObjects(preset.id);
     const balls = objs.filter((o) => o.assetId === 'physics_ball');

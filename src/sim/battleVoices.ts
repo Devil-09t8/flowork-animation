@@ -20,6 +20,8 @@ export type WeaponAudioKind =
   | 'lava_breath'
   | 'biker_smg'
   | 'sniper_rail'
+  | 'katana_slash'
+  | 'citizen_blaster'
   | 'energy_bolt';
 
 export interface FormantBand {
@@ -391,6 +393,7 @@ export function getWeaponLayerSpec(kind: WeaponAudioKind): WeaponLayerSpec {
         tailDur: 0.48,
       };
     case 'twin_plasma':
+    case 'citizen_blaster':
     case 'energy_bolt':
       return {
         subStartHz: 220,
@@ -432,6 +435,28 @@ export function getWeaponLayerSpec(kind: WeaponAudioKind): WeaponLayerSpec {
         driveAmount: 28,
         echoMix: 0.22,
         tailDur: 0.28,
+      };
+    case 'katana_slash':
+      return {
+        subStartHz: 210,
+        subEndHz: 52,
+        subDur: 0.14,
+        subGain: 0.56,
+        crackType: 'highpass',
+        crackFreq: 3800,
+        crackEndFreq: 980,
+        crackQ: 1.9,
+        crackDur: 0.19,
+        crackGain: 0.72,
+        bodyWave: 'triangle',
+        bodyStartHz: 1760,
+        bodyMidHz: 620,
+        bodyEndHz: 185,
+        bodyDur: 0.18,
+        bodyGain: 0.42,
+        driveAmount: 26,
+        echoMix: 0.26,
+        tailDur: 0.24,
       };
     case 'emp_burst':
       return {

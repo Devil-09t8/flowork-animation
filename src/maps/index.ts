@@ -2,31 +2,47 @@
 // Drop any new map .ts file into src/maps/ and it will be auto-indexed here.
 import type { MapPlugin } from './types.ts';
 import mod_0_darat from './darat.ts';
-import mod_1_gunung from './gunung.ts';
-import mod_2_kebun_traktor from './kebun_traktor.ts';
-import mod_3_ladang from './ladang.ts';
-import mod_4_laut from './laut.ts';
-import mod_5_padang from './padang.ts';
-import mod_6_pantai_pesawat from './pantai_pesawat.ts';
-import mod_7_parade_warna from './parade_warna.ts';
-import mod_8_pesisir from './pesisir.ts';
-import mod_9_salju from './salju.ts';
-import mod_10_sirkuit from './sirkuit.ts';
-import mod_11_tanjakan_bola from './tanjakan_bola.ts';
-import mod_12_udara from './udara.ts';
+import mod_1_gunung_berapi from './gunung_berapi.ts';
+import mod_2_gunung from './gunung.ts';
+import mod_3_gurun_ngarai from './gurun_ngarai.ts';
+import mod_4_kebun_traktor from './kebun_traktor.ts';
+import mod_5_kota_cyberpunk from './kota_cyberpunk.ts';
+import mod_6_kota_mini from './kota_mini.ts';
+import mod_7_kota_terbengkalai from './kota_terbengkalai.ts';
+import mod_8_ladang from './ladang.ts';
+import mod_9_laut from './laut.ts';
+import mod_10_mega_ramp from './mega_ramp.ts';
+import mod_11_padang from './padang.ts';
+import mod_12_pantai_pesawat from './pantai_pesawat.ts';
+import mod_13_parade_warna from './parade_warna.ts';
+import mod_14_pelabuhan_kontainer from './pelabuhan_kontainer.ts';
+import mod_15_pesisir from './pesisir.ts';
+import mod_16_salju from './salju.ts';
+import mod_17_sirkuit from './sirkuit.ts';
+import mod_18_taman_dino from './taman_dino.ts';
+import mod_19_tanjakan_bola from './tanjakan_bola.ts';
+import mod_20_udara from './udara.ts';
 
 export const MAP_MODULES: MapPlugin[] = [
   mod_0_darat,
-  mod_1_gunung,
-  mod_2_kebun_traktor,
-  mod_3_ladang,
-  mod_4_laut,
-  mod_5_padang,
-  mod_6_pantai_pesawat,
-  mod_7_parade_warna,
-  mod_8_pesisir,
-  mod_9_salju,
-  mod_10_sirkuit,
-  mod_11_tanjakan_bola,
-  mod_12_udara,
+  mod_1_gunung_berapi,
+  mod_2_gunung,
+  mod_3_gurun_ngarai,
+  mod_4_kebun_traktor,
+  mod_5_kota_cyberpunk,
+  mod_6_kota_mini,
+  mod_7_kota_terbengkalai,
+  mod_8_ladang,
+  mod_9_laut,
+  mod_10_mega_ramp,
+  mod_11_padang,
+  mod_12_pantai_pesawat,
+  mod_13_parade_warna,
+  mod_14_pelabuhan_kontainer,
+  mod_15_pesisir,
+  mod_16_salju,
+  mod_17_sirkuit,
+  mod_18_taman_dino,
+  mod_19_tanjakan_bola,
+  mod_20_udara,
 ];

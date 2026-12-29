@@ -304,6 +304,146 @@ export function isRobloxCharacter(obj: Pick<SceneObject, 'assetId'> | null | und
   return obj?.assetId === 'roblox_avatar';
 }
 
+export function isNinjaAsset(obj: Pick<SceneObject, 'assetId'> | null | undefined): boolean {
+  return obj?.assetId === 'ninja_unit';
+}
+
+export function isRoboCopAsset(obj: Pick<SceneObject, 'assetId'> | null | undefined): boolean {
+  return obj?.assetId === 'robot_unit';
+}
+
+export function isSuperheroAsset(obj: Pick<SceneObject, 'assetId'> | null | undefined): boolean {
+  return obj?.assetId === 'citizen';
+}
+
+export function isHeroCharacter(obj: Pick<SceneObject, 'assetId'> | null | undefined): boolean {
+  return (
+    isRobloxCharacter(obj) ||
+    isNinjaAsset(obj) ||
+    isRoboCopAsset(obj) ||
+    isSuperheroAsset(obj)
+  );
+}
+
+export type NinjaComboStep = 0 | 1 | 2;
+export type NinjaLeapPhase = 'coil' | 'ascend' | 'apex' | 'plunge' | 'recover';
+
+export interface NinjaJumpSlashFrame {
+  yOffset: number;
+  phase: NinjaLeapPhase;
+  bodyDipY: number;
+  forwardBurst: number;
+  spinYaw: number;
+  /** True during the rapid airborne descent right as the katana slams the target. */
+  shouldTriggerImpact: boolean;
+  /** True while hurtling quickly through the air (used for glowing motion trails). */
+  shouldTriggerTrail: boolean;
+}
+
+export const NINJA_MELEE_REACH = 9.5;
+export const NINJA_LEAP_RANGE_MIN = 5.5;
+export const NINJA_LEAP_RANGE_MAX = 34.0;
+export const NINJA_LEAP_COOLDOWN_SEC = 0.85;
+export const NINJA_LEAP_DURATION_SEC = 0.62;
+export const NINJA_CLOSE_JUMP_HEIGHT = 3.9;
+export const NINJA_FINISHER_HEIGHT = 6.2;
+
+export function nextNinjaComboStep(prev: number): NinjaComboStep {
+  if (prev < 0) return 0;
+  return (((Math.floor(prev) + 1) % 3) as NinjaComboStep);
+}
+
+/** Smooth parabolic jump height peaking at peakHeight at progress = 0.5. */
+export function computeNinjaLeapArcHeight(progress: number, peakHeight = 4.1): number {
+  const t = Math.max(0, Math.min(1, progress));
+  return 4 * peakHeight * t * (1 - t);
+}
+
+/**
+ * Asymmetric action-game jump-slash envelope:
+ * coil crouch -> explosive vault -> crisp hang-time apex -> snappy downward plunge slam -> heroic landing absorb.
+ */
+export function computeNinjaJumpSlashFrame(
+  progress: number,
+  peakHeight = NINJA_CLOSE_JUMP_HEIGHT,
+  comboStep: NinjaComboStep = 0,
+): NinjaJumpSlashFrame {
+  const t = Math.max(0, Math.min(1, progress));
+  let yOffset = 0;
+  let phase: NinjaLeapPhase = 'coil';
+  let bodyDipY = 0;
+  let forwardBurst = 0;
+  let spinYaw = 0;
+
+  if (t < 0.14) {
+    phase = 'coil';
+    const u = t / 0.14;
+    yOffset = 0;
+    bodyDipY = -0.34 * Math.sin(u * Math.PI * 0.85);
+    forwardBurst = 0.15;
+  } else if (t < 0.42) {
+    phase = 'ascend';
+    const u = (t - 0.14) / 0.28;
+    const easeOut = 1 - Math.pow(1 - u, 2.35);
+    yOffset = peakHeight * easeOut * 0.94;
+    bodyDipY = 0.08 * u;
+    forwardBurst = 1.25;
+  } else if (t < 0.58) {
+    phase = 'apex';
+    const u = (t - 0.42) / 0.16;
+    yOffset = peakHeight * (0.94 + Math.sin(u * Math.PI) * 0.06);
+    bodyDipY = 0.08;
+    forwardBurst = 0.9;
+  } else if (t < 0.84) {
+    phase = 'plunge';
+    const u = (t - 0.58) / 0.26;
+    const easeIn = Math.pow(u, 1.85);
+    yOffset = Math.max(0, peakHeight * 0.94 * (1 - easeIn));
+    bodyDipY = 0.04 * (1 - u);
+    forwardBurst = 1.55;
+  } else {
+    phase = 'recover';
+    const u = (t - 0.84) / 0.16;
+    yOffset = 0;
+    bodyDipY = -0.32 * Math.sin(u * Math.PI);
+    forwardBurst = 0.2 * (1 - u);
+  }
+
+  // Combo step 1 performs a crisp 360° mid-air spinning cleave during ascend/apex/plunge
+  if (comboStep === 1 && t >= 0.14 && t <= 0.84) {
+    const spinU = (t - 0.14) / 0.7;
+    const easedSpin = spinU < 0.5 ? 2 * spinU * spinU : 1 - Math.pow(-2 * spinU + 2, 2) / 2;
+    spinYaw = easedSpin * Math.PI * 2;
+  }
+
+  return {
+    yOffset,
+    phase,
+    bodyDipY,
+    forwardBurst,
+    spinYaw,
+    shouldTriggerImpact: t >= 0.64 && t <= 0.88,
+    shouldTriggerTrail: t >= 0.16 && t <= 0.82,
+  };
+}
+
+export function shouldNinjaLeap(
+  distToTarget: number,
+  elapsedSec: number,
+  lastLeapAtSec: number,
+  cooldownSec = NINJA_LEAP_COOLDOWN_SEC,
+): boolean {
+  return (
+    distToTarget >= NINJA_LEAP_RANGE_MIN &&
+    distToTarget <= NINJA_LEAP_RANGE_MAX &&
+    elapsedSec - lastLeapAtSec >= cooldownSec
+  );
+}
+
+export function canNinjaMeleeSlash(distToTarget: number, reach = NINJA_MELEE_REACH): boolean {
+  return distToTarget <= reach;
+}
+
 export function isMonsterAsset(obj: Pick<SceneObject, 'assetId'> | null | undefined): boolean {
   return obj?.assetId === 'monster_titan';
 }
@@ -313,7 +453,20 @@ export function isGankMotorAsset(obj: Pick<SceneObject, 'assetId'> | null | unde
 }
 
 export function isBattleCombatant(obj: Pick<SceneObject, 'assetId'> | null | undefined): boolean {
-  return isRobloxCharacter(obj) || isMonsterAsset(obj) || isGankMotorAsset(obj);
+  return isHeroCharacter(obj) || isMonsterAsset(obj) || isGankMotorAsset(obj);
+}
+
+/** True for any character, vehicle, or aircraft eligible to lead Mode Tempur (Vehicle Battle + Hero Battle). */
+export function canBeBattleHero(
+  obj: Pick<SceneObject, 'assetId' | 'interaction'> | null | undefined,
+): boolean {
+  if (!obj) return false;
+  return (
+    isBattleCombatant(obj) ||
+    obj.interaction === 'character' ||
+    obj.interaction === 'vehicle' ||
+    obj.interaction === 'aircraft'
+  );
 }
 
 export function computeBattleArenaLimit(terrainSize: number, wideSpread = true): number {
@@ -479,7 +632,11 @@ export function pickBattleTarget(
 
   const pool = candidates.filter((c) => {
     if (c.id === self.id || !c.alive) return false;
-    const isRoblox = c.assetId === 'roblox_avatar';
+    const isRoblox =
+      c.assetId === 'roblox_avatar' ||
+      c.assetId === 'ninja_unit' ||
+      c.assetId === 'robot_unit' ||
+      c.assetId === 'citizen';
     const isMonster = c.assetId === 'monster_titan';
     const isGank = c.assetId === 'gank_motor';
     const isVeh = (c.interaction === 'vehicle' || c.interaction === 'aircraft') && !isGank;
@@ -588,7 +745,12 @@ export function pickBattleTarget(
       priorityBonus = 13;
     } else if (c.assetId === 'gank_motor' && self.assetId !== 'gank_motor') {
       priorityBonus = 12;
-    } else if (c.assetId === 'roblox_avatar') {
+    } else if (
+      c.assetId === 'roblox_avatar' ||
+      c.assetId === 'ninja_unit' ||
+      c.assetId === 'robot_unit' ||
+      c.assetId === 'citizen'
+    ) {
       priorityBonus = 11;
     } else {
       priorityBonus = 7;
@@ -770,7 +932,7 @@ export function computeBattleMovement(
   const yawStep = dYaw * yawAlpha;
   const maxStep = 6.8 * safeDt;
   const nextYaw = selfYaw + Math.max(-maxStep, Math.min(maxStep, yawStep));
-  const facingAligned = Math.abs(wrapAngleRad(aimYaw - nextYaw)) < 0.75;
+  const facingAligned = Math.abs(wrapAngleRad(aimYaw - nextYaw)) < 1.05;
 
   return {
     x: nx,

@@ -319,6 +319,8 @@ export interface BiomeVisualConfig {
   borderCrownColor: string;
   borderTrunkColor: string;
   waterWaveAmp: number;
+  waterEmissive?: string;
+  waterEmissiveIntensity?: number;
 }
 
 export function getBiomeVisualConfig(presetId: string): BiomeVisualConfig {
@@ -399,6 +401,112 @@ export function getBiomeVisualConfig(presetId: string): BiomeVisualConfig {
         hideBorderTrees: false,
         borderCrownColor: '#5e7834',
         borderTrunkColor: '#664324',
+        waterWaveAmp: 0.06,
+      };
+    case 'pelabuhan_kontainer':
+      return {
+        id: 'pelabuhan_kontainer',
+        apronColor: '#475569',
+        waterColor: '#0e7490',
+        waterOpacity: 0.86,
+        hasFloatingClouds: false,
+        autoSnow: false,
+        hideBorderTrees: true,
+        borderCrownColor: '#334155',
+        borderTrunkColor: '#1e293b',
+        waterWaveAmp: 0.16,
+      };
+    case 'gunung_berapi':
+      return {
+        id: 'gunung_berapi',
+        apronColor: '#292524',
+        waterColor: '#ea580c',
+        waterOpacity: 0.96,
+        hasFloatingClouds: false,
+        autoSnow: false,
+        hideBorderTrees: false,
+        borderCrownColor: '#451a03',
+        borderTrunkColor: '#1c1917',
+        waterWaveAmp: 0.09,
+        waterEmissive: '#ff4500',
+        waterEmissiveIntensity: 0.72,
+      };
+    case 'kota_cyberpunk':
+      return {
+        id: 'kota_cyberpunk',
+        apronColor: '#0f172a',
+        waterColor: '#06b6d4',
+        waterOpacity: 0.82,
+        hasFloatingClouds: false,
+        autoSnow: false,
+        hideBorderTrees: true,
+        borderCrownColor: '#4c1d95',
+        borderTrunkColor: '#1e1b4b',
+        waterWaveAmp: 0.04,
+      };
+    case 'gurun_ngarai':
+      return {
+        id: 'gurun_ngarai',
+        apronColor: '#b45309',
+        waterColor: '#0284c7',
+        waterOpacity: 0.8,
+        hasFloatingClouds: false,
+        autoSnow: false,
+        hideBorderTrees: true,
+        borderCrownColor: '#92400e',
+        borderTrunkColor: '#78350f',
+        waterWaveAmp: 0.05,
+      };
+    case 'kota_terbengkalai':
+      return {
+        id: 'kota_terbengkalai',
+        apronColor: '#3f3f46',
+        waterColor: '#52525b',
+        waterOpacity: 0.85,
+        hasFloatingClouds: false,
+        autoSnow: false,
+        hideBorderTrees: true,
+        borderCrownColor: '#52525b',
+        borderTrunkColor: '#27272a',
+        waterWaveAmp: 0.04,
+      };
+    case 'kota_mini':
+      return {
+        id: 'kota_mini',
+        apronColor: '#65a30d',
+        waterColor: '#0ea5e9',
+        waterOpacity: 0.8,
+        hasFloatingClouds: false,
+        autoSnow: false,
+        hideBorderTrees: false,
+        borderCrownColor: '#22c55e',
+        borderTrunkColor: '#78350f',
+        waterWaveAmp: 0.05,
+      };
+    case 'taman_dino':
+      return {
+        id: 'taman_dino',
+        apronColor: '#2f5d2a',
+        waterColor: '#0d9488',
+        waterOpacity: 0.84,
+        hasFloatingClouds: false,
+        autoSnow: false,
+        hideBorderTrees: false,
+        borderCrownColor: '#166534',
+        borderTrunkColor: '#451a03',
+        waterWaveAmp: 0.08,
+      };
+    case 'mega_ramp':
+      return {
+        id: 'mega_ramp',
+        apronColor: '#2563eb',
+        waterColor: '#38bdf8',
+        waterOpacity: 0.78,
+        hasFloatingClouds: true,
+        autoSnow: false,
+        hideBorderTrees: true,
+        borderCrownColor: '#f472b6',
+        borderTrunkColor: '#a855f7',
         waterWaveAmp: 0.06,
       };
     default:

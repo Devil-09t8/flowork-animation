@@ -724,7 +724,7 @@ export function EditorDock({
                 const isVehicleItem =
                   item.interaction === 'vehicle' ||
                   item.interaction === 'aircraft' ||
-                  item.id === 'roblox_avatar';
+                  item.interaction === 'character';
                 return isVehicleItem ? (
                   <div
                     key={item.id}

@@ -156,11 +156,26 @@ import {
   computeChaseWaypoints,
   computeShortsFocusCamera,
   computeSniperAimPoint,
+  canBeBattleHero,
   findChainExplosionTargets,
+  NINJA_CLOSE_JUMP_HEIGHT,
+  NINJA_FINISHER_HEIGHT,
+  NINJA_LEAP_COOLDOWN_SEC,
+  NINJA_LEAP_DURATION_SEC,
+  NINJA_MELEE_REACH,
+  canNinjaMeleeSlash,
+  computeNinjaJumpSlashFrame,
   isBattleCombatant,
   isGankMotorAsset,
+  isHeroCharacter,
   isMonsterAsset,
+  isNinjaAsset,
+  isRoboCopAsset,
   isRobloxCharacter,
+  isSuperheroAsset,
+  nextNinjaComboStep,
+  shouldNinjaLeap,
+  type NinjaComboStep,
   pickBattleTarget,
   pickRandomPatrolPoint,
   pickRivalWeaponId,
@@ -1500,6 +1515,24 @@ export const SimulatorViewport = forwardRef<SimulatorViewportHandle, SimulatorVi
       const robloxPunchCooldownMap = new Map<string, number>();
       const robloxRecoilUntilMap = new Map<string, number>();
       const robloxWalkPhaseMap = new Map<string, number>();
+      const ninjaLeapMap = new Map<
+        string,
+        {
+          startedAt: number;
+          duration: number;
+          lastLeapAt: number;
+          peak: number;
+          dirX: number;
+          dirZ: number;
+          comboStep: NinjaComboStep;
+          impactDone: boolean;
+          landingDone: boolean;
+          targetId: string | null;
+          dashSpeed: number;
+        }
+      >();
+      const ninjaSlashMap = new Map<string, { startedAt: number; duration: number; flip: boolean }>();
+      const monsterSlamUntilMap = new Map<string, number>();
       const battleRepelVelMap = new Map<string, { x: number; z: number }>();
       const battleSmoothYMap = new Map<string, number>();
       let boatWakeTickAt = 0;
@@ -2409,6 +2442,13 @@ export const SimulatorViewport = forwardRef<SimulatorViewportHandle, SimulatorVi
         activeBiomeWaveAmp = biomeCfg.waterWaveAmp;
         waterMat.color.set(biomeCfg.waterColor);
         waterMat.opacity = biomeCfg.waterOpacity;
+        if (biomeCfg.waterEmissive) {
+          waterMat.emissive.set(biomeCfg.waterEmissive);
+          waterMat.emissiveIntensity = biomeCfg.waterEmissiveIntensity ?? 0.65;
+        } else {
+          waterMat.emissive.set('#000000');
+          waterMat.emissiveIntensity = 0;
+        }
         cloudDeckGroup.visible = biomeCfg.hasFloatingClouds;
 
         const effWater =
@@ -3268,7 +3308,7 @@ export const SimulatorViewport = forwardRef<SimulatorViewportHandle, SimulatorVi
           }
 
           curP.audioEngine.playWeaponFire(spec.weaponId, { priority: true, distanceScale: 1 });
-          if (entry.meta.assetId === 'roblox_avatar') {
+          if (isHeroCharacter(entry.meta)) {
             robloxRecoilUntilMap.set(targetId, clockElapsed + 0.28);
             const fX = -Math.sin(yaw);
             const fZ = -Math.cos(yaw);
@@ -3346,6 +3386,81 @@ export const SimulatorViewport = forwardRef<SimulatorViewportHandle, SimulatorVi
                 }
               }
             });
+            return;
+          }
+
+          if (spec.mode === 'melee_slash') {
+            const prevLeap = ninjaLeapMap.get(targetId);
+            const comboStep = nextNinjaComboStep(prevLeap?.comboStep ?? -1);
+            const flip = comboStep === 1;
+            let fX = -Math.sin(yaw);
+            let fZ = -Math.cos(yaw);
+            let slashYaw = yaw;
+            let lockTargetId: string | null = null;
+            let lockDist = 11.5;
+
+            // Auto-aim leap toward closest visible enemy/vehicle/destructible ahead within 24m
+            let bestTargetScore = Infinity;
+            rigMap.forEach((cand, cid) => {
+              if (cid === targetId || !cand.rig.root.visible || brokenSet.has(cid)) return;
+              if (
+                cand.meta.interaction !== 'character' &&
+                cand.meta.interaction !== 'vehicle' &&
+                cand.meta.interaction !== 'aircraft' &&
+                cand.meta.interaction !== 'destructible'
+              ) {
+                return;
+              }
+              const dx = cand.rig.root.position.x - entry.rig.root.position.x;
+              const dz = cand.rig.root.position.z - entry.rig.root.position.z;
+              const d = Math.hypot(dx, dz);
+              if (d < 1.2 || d > 24) return;
+              const dot = (dx / d) * fX + (dz / d) * fZ;
+              if (dot < 0.15) return;
+              const score = d * (1.25 - dot * 0.45);
+              if (score < bestTargetScore) {
+                bestTargetScore = score;
+                lockTargetId = cid;
+                lockDist = d;
+                fX = dx / d;
+                fZ = dz / d;
+                slashYaw = Math.atan2(-fX, -fZ);
+                entry.rig.root.rotation.y = slashYaw;
+                const odSelf = dynMap.get(targetId);
+                if (odSelf) odSelf.rotationY = slashYaw;
+              }
+            });
+
+            const duration = comboStep === 2 ? 0.68 : comboStep === 1 ? 0.6 : 0.56;
+            const peak =
+              comboStep === 2
+                ? NINJA_FINISHER_HEIGHT
+                : Math.min(5.2, Math.max(NINJA_CLOSE_JUMP_HEIGHT, lockDist * 0.28));
+            const dashSpeed = lockTargetId ? Math.max(15, Math.min(34, (lockDist - 1.2) / 0.42)) : 16.5;
+
+            ninjaSlashMap.set(targetId, { startedAt: clockElapsed, duration: 0.34, flip });
+            ninjaLeapMap.set(targetId, {
+              startedAt: clockElapsed,
+              duration,
+              lastLeapAt: clockElapsed,
+              peak,
+              dirX: fX,
+              dirZ: fZ,
+              comboStep,
+              impactDone: false,
+              landingDone: false,
+              targetId: lockTargetId,
+              dashSpeed,
+            });
+            // Instant crisp launch glint + wind ring so input feels ultra-responsive
+            const launchPos = entry.rig.root.position.clone();
+            weaponFx.spawnSlashArc(launchPos, slashYaw, 3.6, spec.color, 0.26, flip, comboStep === 2 ? 0.5 : 0.2);
+            realisticVfx.emitMist(launchPos, spec.color, 6, 1.05);
+            realisticVfx.emitSparks(
+              new THREE.Vector3(launchPos.x + fX * 1.4, launchPos.y + 1.35, launchPos.z + fZ * 1.4),
+              12,
+              0.95,
+            );
             return;
           }
 
@@ -3451,9 +3566,10 @@ export const SimulatorViewport = forwardRef<SimulatorViewportHandle, SimulatorVi
                   Math.max(0.4, spawnC.pos.y + spawnC.dir.y * 42),
                   spawnC.pos.z + spawnC.dir.z * 42,
                 );
-            weaponFx.showLaser(muzzleVec, endPt, spec.color, 0.28);
-            realisticVfx.emitSparks(endPt, 18, 1.3);
-            realisticVfx.emitFlame(endPt, 0.9, 0.7);
+            weaponFx.showLaser(muzzleVec, endPt, spec.color, 0.3);
+            weaponFx.spawnWave(endPt, 6.2, 0.36, spec.color);
+            realisticVfx.emitSparks(endPt, 24, 1.45);
+            realisticVfx.emitFlame(endPt, 1.15, 0.8);
             if (hit) {
               const target = rigMap.get(hit.id);
               if (target) {
@@ -3506,12 +3622,21 @@ export const SimulatorViewport = forwardRef<SimulatorViewportHandle, SimulatorVi
             const mPos = new THREE.Vector3(sp.pos.x, sp.pos.y, sp.pos.z);
             const mVel = new THREE.Vector3(sp.vel.x, sp.vel.y, sp.vel.z);
             weaponFx.spawnProjectile(mPos, mVel, spec, targetId, homingTarget?.id ?? null);
-            realisticVfx.emitSparks(mPos, spec.mode === 'dual_projectile' ? 4 : 7, 0.65);
+            realisticVfx.emitSparks(mPos, spec.mode === 'dual_projectile' ? 4 : 12, spec.weaponId === 'citizen_blaster' ? 1.25 : 0.75);
             if (spec.effectKind === 'fire') {
-              realisticVfx.emitFlame(mPos, 0.6, 0.35);
+              realisticVfx.emitFlame(mPos, spec.weaponId === 'lava_breath' ? 1.8 : 0.6, spec.weaponId === 'lava_breath' ? 1.0 : 0.35);
             }
           }
-          if (entry.meta.isMainVehicle) cameraShake = Math.max(cameraShake, spec.damage > 0.35 ? 0.16 : 0.06);
+          if (spec.weaponId === 'lava_breath') {
+            monsterSlamUntilMap.set(targetId, clockElapsed + 0.62);
+            weaponFx.spawnWave(new THREE.Vector3(origin.x, origin.y + 0.2, origin.z), 10.5, 0.48, '#ff5500');
+            if (entry.meta.isMainVehicle) cameraShake = Math.max(cameraShake, 0.32);
+          } else if (spec.weaponId === 'citizen_blaster') {
+            weaponFx.spawnWave(new THREE.Vector3(origin.x, origin.y + 0.2, origin.z), 6.8, 0.36, '#facc15');
+            if (entry.meta.isMainVehicle) cameraShake = Math.max(cameraShake, 0.18);
+          } else if (entry.meta.isMainVehicle) {
+            cameraShake = Math.max(cameraShake, spec.damage > 0.35 ? 0.16 : 0.06);
+          }
         },
         switchActiveVehicle: (targetId: string) => {
           const entry = rigMap.get(targetId);
@@ -4257,6 +4382,7 @@ export const SimulatorViewport = forwardRef<SimulatorViewportHandle, SimulatorVi
           id: string,
           speedAbs: number,
           celebrating = false,
+          isNinjaPose = false,
         ) => {
           const moving = speedAbs > 0.25;
           const freq = Math.max(6.0, Math.min(12.5, speedAbs * 0.72));
@@ -4280,24 +4406,135 @@ export const SimulatorViewport = forwardRef<SimulatorViewportHandle, SimulatorVi
           if (legL) legL.rotation.x += (targetSwing - legL.rotation.x) * blend;
           if (legR) legR.rotation.x += (-targetSwing - legR.rotation.x) * blend;
           if (armL) armL.rotation.x += (-targetSwing - armL.rotation.x) * blend;
+          const slashState = ninjaSlashMap.get(id);
+          const slashActive = slashState && clockElapsed - slashState.startedAt < slashState.duration;
+          const leapState = ninjaLeapMap.get(id);
+          const leapActive = isNinjaPose && Boolean(leapState && clockElapsed - leapState.startedAt < leapState.duration);
+          const leapProgress =
+            leapActive && leapState
+              ? Math.max(0, Math.min(1, (clockElapsed - leapState.startedAt) / leapState.duration))
+              : 0;
+          const leapFrame =
+            leapActive && leapState
+              ? computeNinjaJumpSlashFrame(leapProgress, leapState.peak, leapState.comboStep)
+              : null;
+
+          // Dynamic crimson headband scarf flutter for Ninja & cape flutter for Superhero Petir
+          if (isNinjaPose) {
+            const tailL = rig.bodyGroup.getObjectByName('ninja_tail_l');
+            const tailR = rig.bodyGroup.getObjectByName('ninja_tail_r');
+            const flutterAmp = leapActive ? 0.34 : moving ? 0.2 : 0.05;
+            const flutterFreq = leapActive ? 24 : moving ? 14 : 3.2;
+            const baseTailX = leapActive ? 1.15 : moving ? 0.92 : 0.62;
+            if (tailL) tailL.rotation.x = baseTailX + Math.sin(clockElapsed * flutterFreq) * flutterAmp;
+            if (tailR) tailR.rotation.x = baseTailX + 0.14 + Math.cos(clockElapsed * flutterFreq + 0.8) * flutterAmp;
+          }
+          const cape = rig.bodyGroup.getObjectByName('hero_cape');
+          if (cape) {
+            cape.rotation.x = (moving ? 0.52 : 0.22) + Math.sin(clockElapsed * (moving ? 12 : 3.2)) * (moving ? 0.14 : 0.04);
+          }
+
+          // Full cinematic Ninja jump-slash aerial choreography!
+          if (isNinjaPose && leapActive && leapFrame && leapState) {
+            const isFinisher = leapState.comboStep === 2;
+            if (leapFrame.phase === 'coil') {
+              // Deep coiled anticipation crouch before explosive launch
+              if (legL) legL.rotation.x += (-0.65 - legL.rotation.x) * 0.45;
+              if (legR) legR.rotation.x += (0.48 - legR.rotation.x) * 0.45;
+              if (armL) armL.rotation.x += (0.85 - armL.rotation.x) * 0.45;
+              if (armR) {
+                armR.rotation.x += (-1.95 - armR.rotation.x) * 0.5;
+                armR.rotation.z += (0.35 - armR.rotation.z) * 0.5;
+              }
+              rig.bodyGroup.position.y += (leapFrame.bodyDipY - rig.bodyGroup.position.y) * 0.55;
+              rig.bodyGroup.rotation.x += (0.28 - rig.bodyGroup.rotation.x) * 0.45;
+              rig.bodyGroup.rotation.y += (-0.35 - rig.bodyGroup.rotation.y) * 0.4;
+              rig.bodyGroup.rotation.z += (0 - rig.bodyGroup.rotation.z) * 0.45;
+            } else if (leapFrame.phase === 'ascend' || leapFrame.phase === 'apex') {
+              // Heroic airborne knee-tuck vault with Katana blazing high overhead!
+              const kneeTuck = leapFrame.phase === 'apex' ? -1.18 : -0.96;
+              if (legL) legL.rotation.x += (kneeTuck - legL.rotation.x) * 0.42;
+              if (legR) legR.rotation.x += (0.72 - legR.rotation.x) * 0.42;
+              if (armL) armL.rotation.x += (-1.05 - armL.rotation.x) * 0.38;
+              if (armR) {
+                armR.rotation.x += ((isFinisher ? -2.55 : -2.28) - armR.rotation.x) * 0.48;
+                armR.rotation.z += ((leapState.comboStep === 1 ? -0.58 : 0.42) - armR.rotation.z) * 0.4;
+              }
+              rig.bodyGroup.position.y += (leapFrame.bodyDipY - rig.bodyGroup.position.y) * 0.45;
+              rig.bodyGroup.rotation.x += ((leapFrame.phase === 'ascend' ? -0.22 : 0.14) - rig.bodyGroup.rotation.x) * 0.38;
+              rig.bodyGroup.rotation.y = leapState.comboStep === 1 ? leapFrame.spinYaw : 0.25;
+              rig.bodyGroup.rotation.z += ((leapState.comboStep === 1 ? 0.18 : 0) - rig.bodyGroup.rotation.z) * 0.38;
+            } else if (leapFrame.phase === 'plunge') {
+              // Explosive downward diving cleave straight into the enemy!
+              const pU = Math.min(1, (leapProgress - 0.58) / 0.26);
+              const sweepArm = isFinisher ? -2.4 + pU * 4.3 : -2.1 + pU * 3.95;
+              if (legL) legL.rotation.x += (0.62 - legL.rotation.x) * 0.5;
+              if (legR) legR.rotation.x += (-0.75 - legR.rotation.x) * 0.5;
+              if (armL) armL.rotation.x += (-1.35 - armL.rotation.x) * 0.45;
+              if (armR) {
+                armR.rotation.x += (sweepArm - armR.rotation.x) * 0.72;
+                armR.rotation.z = (leapState.comboStep === 1 ? -0.82 : 0.82) * Math.sin(pU * Math.PI);
+              }
+              rig.bodyGroup.position.y += (leapFrame.bodyDipY - rig.bodyGroup.position.y) * 0.5;
+              rig.bodyGroup.rotation.x += (0.42 - rig.bodyGroup.rotation.x) * 0.55;
+              rig.bodyGroup.rotation.y = leapState.comboStep === 1 ? leapFrame.spinYaw : -0.78 * Math.sin(pU * Math.PI);
+              rig.bodyGroup.rotation.z += (0 - rig.bodyGroup.rotation.z) * 0.5;
+            } else {
+              // Superhero landing crouch & sword follow-through recovery
+              if (legL) legL.rotation.x += (-0.62 - legL.rotation.x) * 0.42;
+              if (legR) legR.rotation.x += (0.58 - legR.rotation.x) * 0.42;
+              if (armL) armL.rotation.x += (0.95 - armL.rotation.x) * 0.4;
+              if (armR) {
+                armR.rotation.x += (1.18 - armR.rotation.x) * 0.45;
+                armR.rotation.z *= 0.78;
+              }
+              rig.bodyGroup.position.y += (leapFrame.bodyDipY - rig.bodyGroup.position.y) * 0.55;
+              rig.bodyGroup.rotation.x += (0.22 - rig.bodyGroup.rotation.x) * 0.45;
+              rig.bodyGroup.rotation.y *= 0.75;
+              rig.bodyGroup.rotation.z *= 0.75;
+            }
+            return;
+          }
+
           if (armR) {
             const punchUntil = robloxPunchUntilMap.get(id) ?? -99;
             const recoilUntil = robloxRecoilUntilMap.get(id) ?? -99;
-            let targetArmR = 1.46 + (moving ? Math.sin(phase) * 0.05 : 0);
-            if (clockElapsed < punchUntil) {
-              const pT = 1 - (punchUntil - clockElapsed) / 0.32;
-              targetArmR = 1.46 + Math.sin(Math.min(1, pT) * Math.PI) * 0.46;
-            } else if (clockElapsed < recoilUntil) {
-              targetArmR = 1.84;
+            let targetArmR = isNinjaPose
+              ? moving
+                ? -0.35 + Math.sin(phase) * 0.14
+                : 0.52
+              : 1.46 + (moving ? Math.sin(phase) * 0.05 : 0);
+            if (slashActive && slashState) {
+              const sT = Math.min(1, (clockElapsed - slashState.startedAt) / slashState.duration);
+              const sweep = Math.sin(sT * Math.PI);
+              targetArmR = slashState.flip ? -1.8 + sT * 3.8 : 2.1 - sT * 3.8;
+              armR.rotation.z = (slashState.flip ? -0.9 : 0.9) * sweep;
+            } else {
+              armR.rotation.z *= 0.8;
+              if (clockElapsed < punchUntil) {
+                const pT = 1 - (punchUntil - clockElapsed) / 0.32;
+                targetArmR = 1.46 + Math.sin(Math.min(1, pT) * Math.PI) * 0.46;
+              } else if (clockElapsed < recoilUntil) {
+                targetArmR = 1.84;
+              }
             }
-            armR.rotation.x += (targetArmR - armR.rotation.x) * blend;
+            armR.rotation.x += (targetArmR - armR.rotation.x) * (slashActive ? 0.65 : blend);
           }
-          const targetBob = moving ? Math.abs(Math.sin(phase)) * 0.14 : 0;
+          if (isNinjaPose && armL && moving && !slashActive) {
+            armL.rotation.x += (-0.42 + Math.cos(phase) * 0.25 - armL.rotation.x) * blend;
+          }
+          const targetBob = moving ? Math.abs(Math.sin(phase)) * (isNinjaPose ? 0.11 : 0.14) : 0;
           rig.bodyGroup.position.y += (targetBob - rig.bodyGroup.position.y) * blend;
-          const targetLeanX = moving ? 0.055 : 0;
-          const targetLeanZ = moving ? Math.cos(phase) * 0.03 : 0;
+          // Strictly upright posture while walking/running (zero miring-miring!)
+          const targetLeanX = moving ? (isNinjaPose ? 0.02 : 0.055) : 0;
+          const targetLeanZ = moving ? (isNinjaPose ? 0 : Math.cos(phase) * 0.03) : 0;
           rig.bodyGroup.rotation.x += (targetLeanX - rig.bodyGroup.rotation.x) * blend;
-          rig.bodyGroup.rotation.y = 0;
+          if (slashActive && slashState) {
+            const sT = Math.min(1, (clockElapsed - slashState.startedAt) / slashState.duration);
+            rig.bodyGroup.rotation.y = (slashState.flip ? -1 : 1) * Math.sin(sT * Math.PI) * 0.72;
+          } else {
+            rig.bodyGroup.rotation.y *= 0.78;
+          }
           rig.bodyGroup.rotation.z += (targetLeanZ - rig.bodyGroup.rotation.z) * blend;
         };
 
@@ -4617,8 +4854,8 @@ export const SimulatorViewport = forwardRef<SimulatorViewportHandle, SimulatorVi
             entry.rig.wheels.forEach((w) => {
               w.rotation.x -= (activeSpd * dt) / 0.48;
             });
-            if (entry.meta.assetId === 'roblox_avatar') {
-              animateRobloxWalkPose(entry.rig, id, activeSpd, false);
+            if (isHeroCharacter(entry.meta)) {
+              animateRobloxWalkPose(entry.rig, id, activeSpd, false, isNinjaAsset(entry.meta));
               // Auto-fire Bazoka Blok rocket at any alphabet/number/shape block ahead on the RUN track so Roblox NEVER rams it!
               const lastBaz = weaponCooldownMap.get(id) ?? -99;
               if (activeSpd > 0.5 && clockElapsed - lastBaz >= 0.65) {
@@ -5243,6 +5480,7 @@ export const SimulatorViewport = forwardRef<SimulatorViewportHandle, SimulatorVi
           battleEffectiveCamPreset = battleCfg?.cameraPreset ?? 'wide';
           detonatedBarrelIds.clear();
           battleRagdollMap.clear();
+          monsterSlamUntilMap.clear();
           battleHookDone = false;
           battleStartElapsed = clockElapsed;
           battleNextAirDropAt = clockElapsed + 3.8;
@@ -5305,6 +5543,7 @@ export const SimulatorViewport = forwardRef<SimulatorViewportHandle, SimulatorVi
           battleRepelVelMap.clear();
           battleSmoothYMap.clear();
           battleRagdollMap.clear();
+          monsterSlamUntilMap.clear();
           activeAirDrop = null;
           airDropGroup.visible = false;
           heroAuraRing.visible = false;
@@ -5335,10 +5574,9 @@ export const SimulatorViewport = forwardRef<SimulatorViewportHandle, SimulatorVi
         if (battleActiveNow && battleCfg) {
           const arenaLimit = computeBattleArenaLimit(cur.terrain.size, battleCfg.wideSpread ?? true);
           const combatantEntries = Array.from(rigMap.entries()).filter(
-            ([, e]) => isBattleCombatant(e.meta) && e.meta.visible,
+            ([, e]) => (isBattleCombatant(e.meta) || (e.meta.isMainVehicle && canBeBattleHero(e.meta))) && e.meta.visible,
           );
           const heroPair =
-            combatantEntries.find(([, e]) => e.meta.isMainVehicle && isRobloxCharacter(e.meta)) ??
             combatantEntries.find(([, e]) => e.meta.isMainVehicle) ??
             (activeControlId ? combatantEntries.find(([id]) => id === activeControlId) : undefined) ??
             combatantEntries[0];
@@ -5675,33 +5913,40 @@ export const SimulatorViewport = forwardRef<SimulatorViewportHandle, SimulatorVi
               y: shooter.rig.root.position.y,
               z: shooter.rig.root.position.z,
             };
-            const yaw = shooter.rig.root.rotation.y;
+            let yaw = shooter.rig.root.rotation.y;
             const aimYOffset = isMonsterAsset(targetEntry.meta) ? 2.5 : 1.35;
             const aimTarget = {
               x: targetEntry.rig.root.position.x,
               y: targetEntry.rig.root.position.y + aimYOffset,
               z: targetEntry.rig.root.position.z,
             };
+            if (spec.weaponId === 'lava_breath' || spec.weaponId === 'citizen_blaster') {
+              yaw = Math.atan2(-(aimTarget.x - origin.x), -(aimTarget.z - origin.z));
+              shooter.rig.root.rotation.y = yaw;
+            }
             const pitch = computeAimPitch(
               { x: origin.x, y: origin.y + spec.muzzleOffsetY, z: origin.z },
               aimTarget,
               spec.gravity,
               Math.max(20, spec.speed),
             );
-            const shooterIsRoblox = isRobloxCharacter(shooter.meta);
-            if (shooterIsRoblox) robloxRecoilUntilMap.set(shooterId, clockElapsed + 0.28);
+            const shooterIsHeroRig = isHeroCharacter(shooter.meta) && !isNinjaAsset(shooter.meta);
+            if (shooterIsHeroRig) robloxRecoilUntilMap.set(shooterId, clockElapsed + 0.28);
             const fX = -Math.sin(yaw);
             const fZ = -Math.cos(yaw);
             const rX = Math.cos(yaw);
             const rZ = -Math.sin(yaw);
-            const sideHandOffset = shooterIsRoblox ? 0.72 : 0;
+            const sideHandOffset = shooterIsHeroRig ? 0.72 : 0;
             const muzzlePos = new THREE.Vector3(
               origin.x + rX * sideHandOffset + fX * spec.muzzleOffsetForward,
               origin.y + spec.muzzleOffsetY,
               origin.z + rZ * sideHandOffset + fZ * spec.muzzleOffsetForward,
             );
 
-            if (spec.weaponId === 'bazoka_blok' || spec.weaponId === 'heat_missile' || spec.weaponId === 'air_rocket') {
+            if (spec.mode === 'melee_slash') {
+              // No gun muzzle flare for Katana! Crisp sword sparks only.
+              realisticVfx.emitSparks(muzzlePos, shooterId === heroId ? 16 : 10, 1.05);
+            } else if (spec.weaponId === 'bazoka_blok' || spec.weaponId === 'heat_missile' || spec.weaponId === 'air_rocket') {
               const backPos = new THREE.Vector3(
                 origin.x + rX * sideHandOffset - fX * 1.4,
                 origin.y + spec.muzzleOffsetY - 0.1,
@@ -5710,7 +5955,14 @@ export const SimulatorViewport = forwardRef<SimulatorViewportHandle, SimulatorVi
               realisticVfx.emitFlame(muzzlePos, shooterId === heroId ? 1.35 : 0.9, 0.58);
               realisticVfx.emitSmoke(backPos, '#94a3b8', 3, 1.0, 0.45);
             } else if (spec.weaponId === 'lava_breath') {
-              realisticVfx.emitFlame(muzzlePos, 1.45, 0.85);
+              monsterSlamUntilMap.set(shooterId, clockElapsed + 0.62);
+              realisticVfx.emitFlame(muzzlePos, 2.2, 1.25);
+              realisticVfx.emitSparks(muzzlePos, 20, 1.5);
+              weaponFx.spawnWave(new THREE.Vector3(origin.x, origin.y + 0.2, origin.z), 10.5, 0.48, '#ff5500');
+              if (shooterId === heroId) cameraShake = Math.max(cameraShake, 0.26);
+            } else if (spec.weaponId === 'citizen_blaster') {
+              realisticVfx.emitSparks(muzzlePos, 16, 1.25);
+              weaponFx.spawnWave(new THREE.Vector3(origin.x, origin.y + 0.2, origin.z), 6.2, 0.34, '#facc15');
             } else if (shooterId === heroId) {
               realisticVfx.emitFlame(muzzlePos, 0.72, 0.36);
               realisticVfx.emitSparks(muzzlePos, 8, 0.82);
@@ -5751,8 +6003,9 @@ export const SimulatorViewport = forwardRef<SimulatorViewportHandle, SimulatorVi
                     .addScaledVector(aimUnit, Math.min(4.2, aimLen * 0.2))
                     .add(new THREE.Vector3(0, -0.06, 0))
                 : muzzlePos;
-              weaponFx.showLaser(beamOrigin, endPt, spec.color, isSniperShot ? 0.24 : 0.22, isScopeShot);
-              realisticVfx.emitSparks(endPt, isSniperShot ? 18 : 12, isSniperShot ? 1.35 : 1.0);
+              weaponFx.showLaser(beamOrigin, endPt, spec.color, isSniperShot ? 0.26 : 0.28, isScopeShot);
+              weaponFx.spawnWave(endPt, isSniperShot ? 7.5 : 5.8, 0.34, spec.color);
+              realisticVfx.emitSparks(endPt, isSniperShot ? 20 : 16, isSniperShot ? 1.4 : 1.15);
               // Trigger nearby explosive barrel if beam clips close to one
               if (shooterId === heroId || Math.random() < 0.35) {
                 rigMap.forEach((be, bid) => {
@@ -5802,6 +6055,42 @@ export const SimulatorViewport = forwardRef<SimulatorViewportHandle, SimulatorVi
                   battleStats.lastEvent = `HANCURKAN ${targetEntry.meta.name}!`;
                   if (shooterId === heroId) emitHitMarker('kill');
                 }
+              }
+              return;
+            }
+
+            if (spec.mode === 'melee_slash') {
+              const prevLeap = ninjaLeapMap.get(shooterId);
+              // Always launch an unmistakable jump-slash combo (0 -> 1 spin -> 2 heavy X-slam finisher)!
+              if (!prevLeap || clockElapsed - prevLeap.startedAt >= prevLeap.duration) {
+                const comboStep = nextNinjaComboStep(prevLeap?.comboStep ?? -1);
+                const dx = targetEntry.rig.root.position.x - origin.x;
+                const dz = targetEntry.rig.root.position.z - origin.z;
+                const dist = Math.hypot(dx, dz) || 1;
+                const dirX = dx / dist;
+                const dirZ = dz / dist;
+                const duration = comboStep === 2 ? 0.68 : comboStep === 1 ? 0.6 : 0.56;
+                const peak =
+                  comboStep === 2
+                    ? NINJA_FINISHER_HEIGHT
+                    : Math.min(5.2, Math.max(NINJA_CLOSE_JUMP_HEIGHT, dist * 0.28));
+                ninjaLeapMap.set(shooterId, {
+                  startedAt: clockElapsed,
+                  duration,
+                  lastLeapAt: clockElapsed,
+                  peak,
+                  dirX,
+                  dirZ,
+                  comboStep,
+                  impactDone: false,
+                  landingDone: false,
+                  targetId,
+                  dashSpeed: Math.max(12, Math.min(30, dist / 0.36)),
+                });
+                ninjaSlashMap.set(shooterId, { startedAt: clockElapsed, duration: 0.32, flip: comboStep === 1 });
+                const launchCenter = new THREE.Vector3(origin.x, origin.y, origin.z);
+                realisticVfx.emitMist(launchCenter, spec.color, 5, 1.0);
+                weaponFx.spawnSlashArc(launchCenter, yaw, 3.2, spec.color, 0.24, comboStep === 1, 0.28);
               }
               return;
             }
@@ -6032,22 +6321,40 @@ export const SimulatorViewport = forwardRef<SimulatorViewportHandle, SimulatorVi
               agent.patrolX = nextCp.x;
               agent.patrolZ = nextCp.z;
             }
+            const isNinjaFighter = isNinjaAsset(entry.meta) && !(isHero && heroSniperActive);
+            const isHeroArchetype = isRoboCopAsset(entry.meta) || isSuperheroAsset(entry.meta);
             const heroBracingSniper = isHero && heroSniperActive && Boolean(targetEntry) && battleEffectiveCamPreset === 'sniper';
             const cruiseSpd = isGank
               ? (isChaseMode ? 26 : 25)
               : isMonster
-                ? (isChaseMode ? 19.5 : 15.5)
+                ? (isChaseMode ? 24 : 22.5)
                 : heroBracingSniper
                   ? 1.2
-                  : isHero
-                    ? (isChaseMode ? 23.5 : heroSniperActive ? 10 : 20.5)
-                    : 17.5;
-            const shootRange = isHero && heroSniperActive ? Math.max(190, arenaLimit * 1.65) : isMonster ? 54 : isGank ? 50 : 52;
+                  : isNinjaFighter
+                    ? (isHero ? 31.5 : 27.5)
+                    : isHeroArchetype
+                      ? 21
+                      : isHero
+                        ? (isChaseMode ? 23.5 : heroSniperActive ? 10 : 20.5)
+                        : 17.5;
+            const shootRange = isHero && heroSniperActive
+              ? Math.max(190, arenaLimit * 1.65)
+              : isNinjaFighter
+                ? NINJA_MELEE_REACH
+                : isMonster
+                  ? 110
+                  : isHeroArchetype
+                    ? 95
+                    : isGank
+                      ? 50
+                      : 52;
             const effMoveMode: BattleMoveMode = heroBracingSniper
               ? 'chase'
-              : isChaseMode
-                ? (isHero ? 'roam_fire' : 'chase')
-                : (agent.moveMode ?? 'roam_fire');
+              : isNinjaFighter || isMonster
+                ? 'chase'
+                : isChaseMode
+                  ? (isHero ? 'roam_fire' : 'chase')
+                  : (agent.moveMode ?? 'roam_fire');
             const move = computeBattleMovement(
               entry.rig.root.position,
               entry.rig.root.rotation.y,
@@ -6061,6 +6368,71 @@ export const SimulatorViewport = forwardRef<SimulatorViewportHandle, SimulatorVi
               effMoveMode,
             );
 
+            // Agile Ninja jump-dash leap & timed aerial plunge X-cross slam!
+            let ninjaLeapOffsetY = 0;
+            let leapDashX = 0;
+            let leapDashZ = 0;
+            let activeNinjaLeap = isNinjaFighter ? ninjaLeapMap.get(id) ?? null : null;
+            if (isNinjaFighter && targetEntry) {
+              const distTgt = move.distToTarget;
+              const lastLeapAt = activeNinjaLeap?.lastLeapAt ?? -99;
+              if (
+                (!activeNinjaLeap || clockElapsed - activeNinjaLeap.startedAt >= activeNinjaLeap.duration) &&
+                shouldNinjaLeap(distTgt, clockElapsed, lastLeapAt, NINJA_LEAP_COOLDOWN_SEC)
+              ) {
+                const dx = targetEntry.rig.root.position.x - entry.rig.root.position.x;
+                const dz = targetEntry.rig.root.position.z - entry.rig.root.position.z;
+                const len = Math.hypot(dx, dz) || 1;
+                const comboStep = nextNinjaComboStep(activeNinjaLeap?.comboStep ?? -1);
+                activeNinjaLeap = {
+                  startedAt: clockElapsed,
+                  duration: NINJA_LEAP_DURATION_SEC + (comboStep === 2 ? 0.08 : 0),
+                  lastLeapAt: clockElapsed,
+                  peak: comboStep === 2 ? NINJA_FINISHER_HEIGHT : Math.min(5.6, Math.max(NINJA_CLOSE_JUMP_HEIGHT, distTgt * 0.24)),
+                  dirX: dx / len,
+                  dirZ: dz / len,
+                  comboStep,
+                  impactDone: false,
+                  landingDone: false,
+                  targetId: agent.targetId,
+                  dashSpeed: Math.max(18, Math.min(42, distTgt / 0.42)),
+                };
+                ninjaLeapMap.set(id, activeNinjaLeap);
+                realisticVfx.emitMist(entry.rig.root.position, '#38bdf8', 5, 1.0);
+              }
+              if (activeNinjaLeap && clockElapsed - activeNinjaLeap.startedAt < activeNinjaLeap.duration) {
+                const p = (clockElapsed - activeNinjaLeap.startedAt) / activeNinjaLeap.duration;
+                const jFrame = computeNinjaJumpSlashFrame(p, activeNinjaLeap.peak, activeNinjaLeap.comboStep);
+                ninjaLeapOffsetY = jFrame.yOffset;
+                // Softly home toward target mid-air so jumps land right on moving enemies!
+                const homedEntry = (activeNinjaLeap.targetId ? rigMap.get(activeNinjaLeap.targetId) : null) ?? targetEntry;
+                if (homedEntry && homedEntry.rig.root.visible) {
+                  const tx = homedEntry.rig.root.position.x - entry.rig.root.position.x;
+                  const tz = homedEntry.rig.root.position.z - entry.rig.root.position.z;
+                  const tLen = Math.hypot(tx, tz);
+                  if (tLen > 2.2) {
+                    activeNinjaLeap.dirX = activeNinjaLeap.dirX * 0.8 + (tx / tLen) * 0.2;
+                    activeNinjaLeap.dirZ = activeNinjaLeap.dirZ * 0.8 + (tz / tLen) * 0.2;
+                    const nLen = Math.hypot(activeNinjaLeap.dirX, activeNinjaLeap.dirZ) || 1;
+                    activeNinjaLeap.dirX /= nLen;
+                    activeNinjaLeap.dirZ /= nLen;
+                  }
+                }
+                leapDashX = activeNinjaLeap.dirX * activeNinjaLeap.dashSpeed * jFrame.forwardBurst * dt;
+                leapDashZ = activeNinjaLeap.dirZ * activeNinjaLeap.dashSpeed * jFrame.forwardBurst * dt;
+                if (jFrame.shouldTriggerTrail && Math.random() < 0.55) {
+                  realisticVfx.emitMist(
+                    new THREE.Vector3(entry.rig.root.position.x, entry.rig.root.position.y + 1.1, entry.rig.root.position.z),
+                    activeNinjaLeap.comboStep === 2 ? '#e0f2fe' : '#38bdf8',
+                    2,
+                    0.75,
+                  );
+                }
+              } else {
+                activeNinjaLeap = null;
+              }
+            }
+
             // Damped anti-clump repulsion so fighters glide smoothly apart instead of vibrating
             let pushForceX = 0;
             let pushForceZ = 0;
@@ -6069,8 +6441,9 @@ export const SimulatorViewport = forwardRef<SimulatorViewportHandle, SimulatorVi
               const rx = move.x - otherEntry.rig.root.position.x;
               const rz = move.z - otherEntry.rig.root.position.z;
               const rDist = Math.hypot(rx, rz);
-              if (rDist > 0.05 && rDist < 15) {
-                const strength = ((15 - rDist) / 15) * 9.5;
+              const minSep = isNinjaFighter ? 5.5 : 15;
+              if (rDist > 0.05 && rDist < minSep) {
+                const strength = ((minSep - rDist) / minSep) * (isNinjaFighter ? 4.5 : 9.5);
                 pushForceX += (rx / rDist) * strength;
                 pushForceZ += (rz / rDist) * strength;
               }
@@ -6081,8 +6454,8 @@ export const SimulatorViewport = forwardRef<SimulatorViewportHandle, SimulatorVi
             repelVel.z += (pushForceZ - repelVel.z) * repelSmooth;
             battleRepelVelMap.set(id, repelVel);
 
-            const finalX = Math.max(-arenaLimit, Math.min(arenaLimit, move.x + repelVel.x * dt));
-            const finalZ = Math.max(-arenaLimit, Math.min(arenaLimit, move.z + repelVel.z * dt));
+            const finalX = Math.max(-arenaLimit, Math.min(arenaLimit, move.x + leapDashX + repelVel.x * dt));
+            const finalZ = Math.max(-arenaLimit, Math.min(arenaLimit, move.z + leapDashZ + repelVel.z * dt));
 
             const rawGy = sampleWorldGround(cur.terrain, objs, finalX, finalZ);
             const prevGy = battleSmoothYMap.get(id);
@@ -6090,20 +6463,139 @@ export const SimulatorViewport = forwardRef<SimulatorViewportHandle, SimulatorVi
               ? rawGy
               : prevGy + (rawGy - prevGy) * (1 - Math.exp(-18 * dt));
             battleSmoothYMap.set(id, gy);
-            entry.rig.root.position.set(finalX, gy, finalZ);
+            entry.rig.root.position.set(finalX, gy + ninjaLeapOffsetY, finalZ);
             entry.rig.root.rotation.y = move.rotationY;
             entry.shadowDisc.position.set(finalX, gy + 0.04, finalZ);
+            entry.shadowDisc.scale.setScalar(ninjaLeapOffsetY > 0.2 ? Math.max(0.42, 1 - ninjaLeapOffsetY * 0.085) : 1);
 
-            if (isRobloxCharacter(entry.meta)) {
-              animateRobloxWalkPose(entry.rig, id, move.speed, false);
+            // Execute explosive Katana plunge X-cross slam & landing dust on leap connect!
+            if (isNinjaFighter && activeNinjaLeap) {
+              const p = (clockElapsed - activeNinjaLeap.startedAt) / activeNinjaLeap.duration;
+              const jFrame = computeNinjaJumpSlashFrame(p, activeNinjaLeap.peak, activeNinjaLeap.comboStep);
+              if (jFrame.shouldTriggerImpact && !activeNinjaLeap.impactDone) {
+                activeNinjaLeap.impactDone = true;
+                const isFinisher = activeNinjaLeap.comboStep === 2;
+                const slamSpec = getWeaponForObject(entry.meta);
+                const center = new THREE.Vector3(finalX, gy, finalZ);
+                const impactCenter = new THREE.Vector3(finalX, gy + 0.65, finalZ);
+                weaponFx.spawnCrossSlash(
+                  impactCenter,
+                  move.rotationY,
+                  isFinisher ? 6.2 : 4.9,
+                  slamSpec.color,
+                  isFinisher ? 0.5 : 0.42,
+                  isFinisher,
+                );
+                weaponFx.spawnWave(center, isFinisher ? 13.5 : 8.5, isFinisher ? 0.52 : 0.4, isFinisher ? '#e0f2fe' : '#38bdf8');
+                realisticVfx.emitSparks(
+                  new THREE.Vector3(
+                    finalX - Math.sin(move.rotationY) * 2.1,
+                    gy + 1.5,
+                    finalZ - Math.cos(move.rotationY) * 2.1,
+                  ),
+                  isFinisher ? 30 : 20,
+                  isFinisher ? 1.55 : 1.18,
+                );
+                realisticVfx.emitMist(center, isFinisher ? '#e0f2fe' : '#38bdf8', isFinisher ? 8 : 5, isFinisher ? 1.3 : 1.0);
+                cur.audioEngine.playWeaponFire('katana_slash', {
+                  priority: isHero,
+                  distanceScale: isHero ? 1 : Math.max(0.25, 1 - camera.position.distanceTo(center) / 68),
+                });
+                if (isHero) cameraShake = Math.max(cameraShake, isFinisher ? 0.36 : 0.24);
+                const reach = NINJA_MELEE_REACH + (isFinisher ? 3.5 : 2.0);
+                const evoDmgMult = isHero && battleCfg.comboEvolution !== false ? heroEvo.damageMult : 1;
+                const dmgMult = (isHero ? BATTLE_HERO_DAMAGE_MULT : 1) * evoDmgMult * (isFinisher ? 1.45 : 1.0);
+                for (const [cid, candEntry] of combatantEntries) {
+                  if (cid === id || !candEntry.rig.root.visible) continue;
+                  const d = Math.hypot(candEntry.rig.root.position.x - finalX, candEntry.rig.root.position.z - finalZ);
+                  if (d > reach) continue;
+                  const dx = candEntry.rig.root.position.x - finalX;
+                  const dz = candEntry.rig.root.position.z - finalZ;
+                  const len = Math.hypot(dx, dz) || 1;
+                  const kb = isFinisher ? 4.8 : 2.8;
+                  candEntry.rig.root.position.x += (dx / len) * kb;
+                  candEntry.rig.root.position.z += (dz / len) * kb;
+                  realisticVfx.emitSparks(
+                    new THREE.Vector3(candEntry.rig.root.position.x, candEntry.rig.root.position.y + 1.5, candEntry.rig.root.position.z),
+                    isFinisher ? 18 : 12,
+                    1.2,
+                  );
+                  if (isBattleCombatant(candEntry.meta)) {
+                    const tBag = battleAgentMap.get(cid);
+                    if (tBag && tBag.respawnAt === null) {
+                      const res = applyBattleDamage(
+                        tBag.hp,
+                        false,
+                        slamSpec.damage * 0.9 * dmgMult,
+                        clockElapsed,
+                        cid === heroId ? BATTLE_HERO_RESPAWN_SEC : BATTLE_RIVAL_RESPAWN_SEC,
+                        cid === heroId,
+                        getHpScale(candEntry.meta, cid),
+                      );
+                      tBag.hp = res.nextHp;
+                      tBag.respawnAt = res.respawnAt;
+                      if (res.justKo) {
+                        realisticVfx.emitExplosionPlume(candEntry.rig.root.position);
+                        recordBattleKo(candEntry.meta, cid, id, entry.meta.name, candEntry.rig.root.position, false);
+                      } else if (isHero && cid !== heroId) {
+                        emitHitMarker('hit');
+                        if (Math.random() < 0.4) cur.audioEngine.playVocalReaction('yelp', { distanceScale: 0.72 });
+                      } else if (cid === heroId) {
+                        cur.audioEngine.playVocalReaction(Math.random() < 0.55 ? 'yelp' : 'groan', { distanceScale: 0.8 });
+                      }
+                    }
+                  } else {
+                    applyVehicleFireDamage(cid, slamSpec.damage * 0.95 * dmgMult);
+                    if (isHero) emitHitMarker('hit');
+                  }
+                }
+                rigMap.forEach((be, bid) => {
+                  if (be.meta.isExplosiveBarrel && !detonatedBarrelIds.has(bid) && be.rig.root.position.distanceTo(center) < reach) {
+                    detonateExplosiveBarrel(bid, id, 0);
+                  } else if (be.meta.isArenaCover && be.rig.root.position.distanceTo(center) < reach) {
+                    damageArenaCover(bid, isFinisher ? 130 : 85, id);
+                  }
+                });
+              }
+              if (jFrame.phase === 'recover' && !activeNinjaLeap.landingDone) {
+                activeNinjaLeap.landingDone = true;
+                realisticVfx.emitSmoke(new THREE.Vector3(finalX, gy + 0.25, finalZ), '#cbd5e1', 5, 1.1, 0.42);
+              }
+            }
+
+            if (isHeroCharacter(entry.meta) || (entry.meta.interaction === 'character' && !isMonster)) {
+              animateRobloxWalkPose(entry.rig, id, move.speed, false, isNinjaAsset(entry.meta));
             } else if (isMonster) {
               const stompPhase = clockElapsed * Math.max(3.2, move.speed * 0.52) + id.length;
               const swing = Math.sin(stompPhase) * Math.min(0.65, move.speed * 0.06);
+              const slamUntil = monsterSlamUntilMap.get(id) ?? -99;
+              const slamActive = clockElapsed < slamUntil;
               if (entry.rig.limbs.length >= 4) {
                 entry.rig.limbs[0].rotation.x = swing;
                 entry.rig.limbs[1].rotation.x = -swing;
-                entry.rig.limbs[2].rotation.x = -swing * 0.9 + 0.25;
-                entry.rig.limbs[3].rotation.x = swing * 0.9 + 0.25;
+                if (slamActive) {
+                  const p = Math.max(0, Math.min(1, 1 - (slamUntil - clockElapsed) / 0.62));
+                  if (p < 0.42) {
+                    const u = p / 0.42;
+                    entry.rig.limbs[3].rotation.x = 0.25 + u * 2.05;
+                    entry.rig.limbs[2].rotation.x = 0.25 + u * 1.05;
+                    entry.rig.bodyGroup.rotation.x = -0.18 * u;
+                  } else if (p < 0.72) {
+                    const u = (p - 0.42) / 0.3;
+                    entry.rig.limbs[3].rotation.x = 2.3 - u * 1.95;
+                    entry.rig.limbs[2].rotation.x = 1.3 - u * 0.95;
+                    entry.rig.bodyGroup.rotation.x = -0.18 + u * 0.44;
+                  } else {
+                    const u = (p - 0.72) / 0.28;
+                    entry.rig.limbs[3].rotation.x = 0.35 + (swing * 0.9 + 0.25 - 0.35) * u;
+                    entry.rig.limbs[2].rotation.x = 0.35 + (-swing * 0.9 + 0.25 - 0.35) * u;
+                    entry.rig.bodyGroup.rotation.x = 0.26 * (1 - u);
+                  }
+                } else {
+                  entry.rig.limbs[2].rotation.x = -swing * 0.9 + 0.25;
+                  entry.rig.limbs[3].rotation.x = swing * 0.9 + 0.25;
+                  entry.rig.bodyGroup.rotation.x *= 0.85;
+                }
               }
               entry.rig.bodyGroup.position.y = Math.abs(Math.cos(stompPhase)) * 0.2;
             } else if (isGank) {
@@ -6123,6 +6615,13 @@ export const SimulatorViewport = forwardRef<SimulatorViewportHandle, SimulatorVi
                   0.22,
                 );
               }
+            } else if (entry.rig.wheels.length > 0) {
+              // Vehicle Battle Mode: spin wheels smoothly & tilt chassis lightly while strafing/accelerating
+              entry.rig.wheels.forEach((w) => {
+                w.rotation.x -= move.speed * dt * 1.45;
+              });
+              const targetRoll = move.distToTarget < 28 ? agent.strafeDir * -0.05 : 0;
+              entry.rig.bodyGroup.rotation.z += (targetRoll - entry.rig.bodyGroup.rotation.z) * Math.min(1, dt * 6);
             }
 
             const ds = dynMap.get(id);
@@ -6144,7 +6643,7 @@ export const SimulatorViewport = forwardRef<SimulatorViewportHandle, SimulatorVi
                       muzzleOffsetForward: host.muzzleOffsetForward,
                     };
                   })()
-                : isHero || isMonster || isGank || (entry.meta.weaponOverride && entry.meta.weaponOverride !== 'default')
+                : isHero || isHeroCharacter(entry.meta) || isMonster || isGank || (entry.meta.weaponOverride && entry.meta.weaponOverride !== 'default')
                   ? getWeaponForObject(entry.meta)
                   : (() => {
                       const chosenId = pickRivalWeaponId(id);
@@ -6161,7 +6660,15 @@ export const SimulatorViewport = forwardRef<SimulatorViewportHandle, SimulatorVi
                         : host;
                     })();
 
-            const roleCdMult = isHero ? 0.92 * (battleCfg.comboEvolution !== false ? heroEvo.cooldownMult : 1) : isMonster ? 1.38 : isGank ? 1.42 : 1.58;
+            const roleCdMult = isHero
+              ? 0.92 * (battleCfg.comboEvolution !== false ? heroEvo.cooldownMult : 1)
+              : isMonster
+                ? 0.92
+                : isHeroArchetype
+                  ? 0.95
+                  : isGank
+                    ? 1.42
+                    : 1.58;
             const effCooldown = Math.max(
               0.16,
               (baseSpec.cooldownSec * roleCdMult) / Math.max(0.4, battleCfg.fireRateMult || 1),
@@ -6171,8 +6678,14 @@ export const SimulatorViewport = forwardRef<SimulatorViewportHandle, SimulatorVi
               battleHeroCooldownSec = effCooldown;
               battleHeroLastShotAt = agent.lastShotAt;
             }
+            const allowMeleeOrShoot =
+              isNinjaFighter && targetEntry
+                ? canNinjaMeleeSlash(move.distToTarget, NINJA_MELEE_REACH)
+                : isMonster && targetEntry
+                  ? move.distToTarget <= shootRange
+                  : move.shouldShoot;
             if (
-              move.shouldShoot &&
+              allowMeleeOrShoot &&
               targetEntry &&
               agent.targetId &&
               clockElapsed - agent.lastShotAt >= effCooldown
@@ -6916,21 +7429,113 @@ export const SimulatorViewport = forwardRef<SimulatorViewportHandle, SimulatorVi
             } else if (isCharacter) {
               const charSpeed = input.throttle * activeEntry.meta.maxSpeed;
               const nextRot = ds.rotationY + input.steer * 2.8 * dt;
-              const nx = Math.max(-boundsHalf + 2, Math.min(boundsHalf - 2, ds.position.x - Math.sin(nextRot) * charSpeed * dt));
-              const nz = Math.max(-boundsHalf + 2, Math.min(boundsHalf - 2, ds.position.z - Math.cos(nextRot) * charSpeed * dt));
+              let nx = Math.max(-boundsHalf + 2, Math.min(boundsHalf - 2, ds.position.x - Math.sin(nextRot) * charSpeed * dt));
+              let nz = Math.max(-boundsHalf + 2, Math.min(boundsHalf - 2, ds.position.z - Math.cos(nextRot) * charSpeed * dt));
+              const manualLeap = isNinjaAsset(activeEntry.meta) ? ninjaLeapMap.get(activeEntry.meta.id) : undefined;
+              let manualLeapY = 0;
+              if (manualLeap && clockElapsed - manualLeap.startedAt < manualLeap.duration) {
+                const lp = (clockElapsed - manualLeap.startedAt) / manualLeap.duration;
+                const jFrame = computeNinjaJumpSlashFrame(lp, manualLeap.peak, manualLeap.comboStep);
+                manualLeapY = jFrame.yOffset;
+                nx = Math.max(-boundsHalf + 2, Math.min(boundsHalf - 2, nx + manualLeap.dirX * manualLeap.dashSpeed * jFrame.forwardBurst * dt));
+                nz = Math.max(-boundsHalf + 2, Math.min(boundsHalf - 2, nz + manualLeap.dirZ * manualLeap.dashSpeed * jFrame.forwardBurst * dt));
+                if (jFrame.shouldTriggerTrail && Math.random() < 0.55) {
+                  realisticVfx.emitMist(
+                    new THREE.Vector3(nx, sampleWorldGround(cur.terrain, objs, nx, nz) + manualLeapY + 1.0, nz),
+                    manualLeap.comboStep === 2 ? '#e0f2fe' : '#38bdf8',
+                    2,
+                    0.75,
+                  );
+                }
+                if (jFrame.shouldTriggerImpact && !manualLeap.impactDone) {
+                  manualLeap.impactDone = true;
+                  const isFinisher = manualLeap.comboStep === 2;
+                  const spec = getWeaponForObject(activeEntry.meta);
+                  const groundAt = sampleWorldGround(cur.terrain, objs, nx, nz);
+                  const impactCenter = new THREE.Vector3(nx, groundAt + 0.55, nz);
+                  weaponFx.spawnCrossSlash(
+                    impactCenter,
+                    nextRot,
+                    isFinisher ? 6.2 : 4.8,
+                    spec.color,
+                    isFinisher ? 0.52 : 0.44,
+                    isFinisher,
+                  );
+                  weaponFx.spawnWave(
+                    new THREE.Vector3(nx, groundAt, nz),
+                    isFinisher ? 13 : 8.5,
+                    isFinisher ? 0.5 : 0.38,
+                    isFinisher ? '#e0f2fe' : '#38bdf8',
+                  );
+                  realisticVfx.emitSparks(
+                    new THREE.Vector3(nx + manualLeap.dirX * 2.0, groundAt + 1.45, nz + manualLeap.dirZ * 2.0),
+                    isFinisher ? 30 : 20,
+                    isFinisher ? 1.5 : 1.15,
+                  );
+                  cur.audioEngine.playWeaponFire('katana_slash', { priority: true, distanceScale: 1 });
+                  cameraShake = Math.max(cameraShake, isFinisher ? 0.38 : 0.25);
+                  const hitReach = spec.blastRadius + (isFinisher ? 3.5 : 2.2);
+                  rigMap.forEach((o, oid) => {
+                    if (oid === activeEntry.meta.id || !o.rig.root.visible) return;
+                    const d = Math.hypot(o.rig.root.position.x - nx, o.rig.root.position.z - nz);
+                    if (d <= hitReach) {
+                      const dx = o.rig.root.position.x - nx;
+                      const dz = o.rig.root.position.z - nz;
+                      const len = Math.hypot(dx, dz) || 1;
+                      if (o.meta.interaction === 'vehicle' || o.meta.interaction === 'aircraft') {
+                        const od = dynMap.get(oid);
+                        if (od) {
+                          od.position.x += (dx / len) * (isFinisher ? 5.8 : 3.8);
+                          od.position.z += (dz / len) * (isFinisher ? 5.8 : 3.8);
+                          od.speed = -spec.knockback * (isFinisher ? 0.65 : 0.45);
+                          o.rig.root.position.set(od.position.x, od.position.y, od.position.z);
+                        }
+                        const curD = damageMap.get(oid) ?? 0;
+                        damageMap.set(oid, Math.min(1, curD + Math.max(0.22, spec.damage * (isFinisher ? 0.85 : 0.6))));
+                        realisticVfx.emitSparks(o.rig.root.position, 16, 1.1);
+                      } else if (o.meta.interaction === 'character') {
+                        o.rig.root.position.x += (dx / len) * (isFinisher ? 6.4 : 4.4);
+                        o.rig.root.position.z += (dz / len) * (isFinisher ? 6.4 : 4.4);
+                        realisticVfx.emitSparks(o.rig.root.position, 16, 1.1);
+                        cur.audioEngine.playVocalReaction(Math.random() < 0.6 ? 'yelp' : 'scream', { distanceScale: 0.75 });
+                      } else if (o.meta.interaction === 'destructible' && !brokenSet.has(oid)) {
+                        brokenSet.add(oid);
+                        brokenAtMap.set(oid, clockElapsed);
+                        brokenHomeMap.set(oid, {
+                          x: o.rig.root.position.x,
+                          y: o.rig.root.position.y,
+                          z: o.rig.root.position.z,
+                          rotY: o.rig.root.rotation.y,
+                          scale: o.meta.scale,
+                        });
+                        o.rig.root.visible = false;
+                        o.shadowDisc.visible = false;
+                        spawnBurst(o.rig.root.position, o.meta.color, 12);
+                      }
+                    }
+                  });
+                }
+                if (jFrame.phase === 'recover' && !manualLeap.landingDone) {
+                  manualLeap.landingDone = true;
+                  const groundAt = sampleWorldGround(cur.terrain, objs, nx, nz);
+                  realisticVfx.emitSmoke(new THREE.Vector3(nx, groundAt + 0.25, nz), '#cbd5e1', 5, 1.1, 0.42);
+                }
+              }
               const ny = sampleWorldGround(cur.terrain, objs, nx, nz);
+              activeEntry.shadowDisc.scale.setScalar(manualLeapY > 0.2 ? Math.max(0.42, 1 - manualLeapY * 0.085) : 1);
               nextState = {
                 ...ds,
-                position: { x: nx, y: ny, z: nz },
+                position: { x: nx, y: ny + manualLeapY, z: nz },
                 rotationY: nextRot,
                 speed: charSpeed,
               };
-              if (activeEntry.meta.assetId === 'roblox_avatar') {
+              if (isHeroCharacter(activeEntry.meta)) {
                 animateRobloxWalkPose(
                   activeEntry.rig,
                   activeEntry.meta.id,
                   Math.abs(charSpeed),
                   false,
+                  isNinjaAsset(activeEntry.meta),
                 );
               } else {
                 activeEntry.rig.limbs.forEach((l, i) => {
@@ -7078,7 +7683,7 @@ export const SimulatorViewport = forwardRef<SimulatorViewportHandle, SimulatorVi
             }
 
             // Collisions with destructibles, balls, trees (topple & regrow!), buildings/props (smash & fly!), and other vehicles
-            const isRoblox = activeEntry.meta.assetId === 'roblox_avatar';
+            const isRoblox = isHeroCharacter(activeEntry.meta);
             const pRadius = Math.max(activeEntry.meta.halfExtents.x, activeEntry.meta.halfExtents.z) * 0.72 * activeEntry.meta.scale;
             const punchReach = isRoblox ? pRadius + 1.55 : pRadius;
             const triggerRobloxPunch = (targetPos: THREE.Vector3, oid: string) => {

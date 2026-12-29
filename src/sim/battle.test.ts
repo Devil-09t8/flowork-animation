@@ -30,10 +30,18 @@ import {
   computeWaveConfig,
   findChainExplosionTargets,
   formatCountdownSec,
+  canBeBattleHero,
+  canNinjaMeleeSlash,
+  computeNinjaJumpSlashFrame,
+  computeNinjaLeapArcHeight,
   isBattleCombatant,
   isGankMotorAsset,
+  isHeroCharacter,
   isMonsterAsset,
+  isNinjaAsset,
   isRobloxCharacter,
+  nextNinjaComboStep,
+  shouldNinjaLeap,
   pickAutoDirectorPreset,
   pickBattleTarget,
   pickDirectorPhaseDuration,
@@ -47,15 +55,61 @@ import {
   type BattleTargetCandidate,
 } from './battle.ts';
 
-test('combatant predicates recognize Roblox, Monster Raksasa, and Motor Gank', () => {
+test('combatant predicates recognize Roblox, Ninja Katana, Monster Raksasa, Motor Gank, and Vehicle Battle heroes', () => {
   assert.equal(isRobloxCharacter({ assetId: 'roblox_avatar' }), true);
+  assert.equal(isNinjaAsset({ assetId: 'ninja_unit' }), true);
+  assert.equal(isHeroCharacter({ assetId: 'roblox_avatar' }), true);
+  assert.equal(isHeroCharacter({ assetId: 'ninja_unit' }), true);
+  assert.equal(isHeroCharacter({ assetId: 'dump_truck' }), false);
   assert.equal(isMonsterAsset({ assetId: 'monster_titan' }), true);
   assert.equal(isGankMotorAsset({ assetId: 'gank_motor' }), true);
   assert.equal(isBattleCombatant({ assetId: 'roblox_avatar' }), true);
+  assert.equal(isBattleCombatant({ assetId: 'ninja_unit' }), true);
   assert.equal(isBattleCombatant({ assetId: 'monster_titan' }), true);
   assert.equal(isBattleCombatant({ assetId: 'gank_motor' }), true);
   assert.equal(isBattleCombatant({ assetId: 'dump_truck' }), false);
+  assert.equal(canBeBattleHero({ assetId: 'dump_truck', interaction: 'vehicle' }), true);
+  assert.equal(canBeBattleHero({ assetId: 'ninja_unit', interaction: 'character' }), true);
+  assert.equal(canBeBattleHero(null), false);
   assert.equal(isBattleCombatant(null), false);
+});
+
+test('Ninja Katana leap arc, jump trigger, melee reach, and jump-slash phases behave cleanly', () => {
+  assert.equal(computeNinjaLeapArcHeight(0, 4), 0);
+  assert.equal(computeNinjaLeapArcHeight(0.5, 4), 4);
+  assert.equal(computeNinjaLeapArcHeight(1, 4), 0);
+  assert.equal(shouldNinjaLeap(15, 5, 0), true);
+  assert.equal(shouldNinjaLeap(3, 5, 0), false);
+  assert.equal(shouldNinjaLeap(45, 5, 0), false);
+  assert.equal(shouldNinjaLeap(15, 0.4, 0), false);
+  assert.equal(canNinjaMeleeSlash(6.5), true);
+  assert.equal(canNinjaMeleeSlash(18), false);
+
+  assert.equal(nextNinjaComboStep(-1), 0);
+  assert.equal(nextNinjaComboStep(0), 1);
+  assert.equal(nextNinjaComboStep(1), 2);
+  assert.equal(nextNinjaComboStep(2), 0);
+
+  const coil = computeNinjaJumpSlashFrame(0.08, 5.0, 0);
+  assert.equal(coil.phase, 'coil');
+  assert.ok(coil.bodyDipY < 0);
+  assert.equal(coil.shouldTriggerImpact, false);
+
+  const apex = computeNinjaJumpSlashFrame(0.5, 5.0, 1);
+  assert.equal(apex.phase, 'apex');
+  assert.ok(apex.yOffset > 4.6);
+  assert.ok(apex.spinYaw > 0);
+  assert.equal(apex.shouldTriggerTrail, true);
+
+  const plunge = computeNinjaJumpSlashFrame(0.72, 5.0, 2);
+  assert.equal(plunge.phase, 'plunge');
+  assert.equal(plunge.shouldTriggerImpact, true);
+  assert.ok(plunge.forwardBurst > 1.2);
+
+  const recover = computeNinjaJumpSlashFrame(0.92, 5.0, 0);
+  assert.equal(recover.phase, 'recover');
+  assert.equal(recover.yOffset, 0);
+  assert.ok(recover.bodyDipY < 0);
 });
 
 test('pickBattleTarget hunts rival roblox, monster, gank motor, and cars respecting toggles', () => {
@@ -532,3 +586,50 @@ test('clampRecordDurationSec and formatCountdownSec handle YT Shorts 59s default
   assert.equal(formatCountdownSec(125), '02:05');
 });
 
+test('RoboCop Cyber (robot_unit) and Superhero Petir (citizen) are active battle combatants and valid targets', () => {
+  assert.equal(isBattleCombatant({ assetId: 'robot_unit' }), true);
+  assert.equal(isBattleCombatant({ assetId: 'citizen' }), true);
+  assert.equal(isHeroCharacter({ assetId: 'robot_unit' }), true);
+  assert.equal(isHeroCharacter({ assetId: 'citizen' }), true);
+
+  const monster: BattleTargetCandidate = {
+    id: 'mon_1',
+    assetId: 'monster_titan',
+    interaction: 'character',
+    name: 'Monster Raksasa',
+    x: 0,
+    y: 0,
+    z: 0,
+    alive: true,
+    isMainHero: false,
+  };
+  const robocop: BattleTargetCandidate = {
+    id: 'robo_1',
+    assetId: 'robot_unit',
+    interaction: 'character',
+    name: 'RoboCop Cyber',
+    x: 22,
+    y: 0,
+    z: 0,
+    alive: true,
+    isMainHero: false,
+  };
+  const superhero: BattleTargetCandidate = {
+    id: 'hero_petir',
+    assetId: 'citizen',
+    interaction: 'character',
+    name: 'Superhero Petir',
+    x: 18,
+    y: 0,
+    z: 6,
+    alive: true,
+    isMainHero: true,
+  };
+
+  const robocopPick = pickBattleTarget(robocop, [robocop, monster, superhero], DEFAULT_BATTLE_SETTINGS, 3.7, null, 106, true);
+  assert.equal(robocopPick?.id, 'hero_petir');
+  const monsterPick = pickBattleTarget(monster, [monster, robocop], DEFAULT_BATTLE_SETTINGS, 5.1, null, 106, true);
+  assert.equal(monsterPick?.id, 'robo_1');
+  const heroPick = pickBattleTarget(superhero, [superhero, robocop], DEFAULT_BATTLE_SETTINGS, 2.3, null, 106, true);
+  assert.equal(heroPick?.id, 'robo_1');
+});

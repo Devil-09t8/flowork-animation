@@ -54,6 +54,7 @@ test('getWeaponLayerSpec gives heavy punchy multi-layer specs for cannons, snipe
     'heal_wave',
     'heat_missile',
     'harpoon_rail',
+    'katana_slash',
   ];
   for (const kind of kinds) {
     const spec = getWeaponLayerSpec(kind);

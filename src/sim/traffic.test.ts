@@ -127,4 +127,13 @@ test('biome visual configs provide distinct styles for laut, udara, darat, gunun
   assert.equal(getBiomeVisualConfig('salju').autoSnow, true);
   assert.equal(getBiomeVisualConfig('gunung').hideBorderTrees, false);
   assert.equal(getBiomeVisualConfig('darat').autoSnow, false);
+  assert.equal(getBiomeVisualConfig('pelabuhan_kontainer').hideBorderTrees, true);
+  assert.equal(getBiomeVisualConfig('gunung_berapi').waterEmissive, '#ff4500');
+  assert.ok((getBiomeVisualConfig('gunung_berapi').waterEmissiveIntensity ?? 0) > 0.5);
+  assert.equal(getBiomeVisualConfig('kota_cyberpunk').hideBorderTrees, true);
+  assert.equal(getBiomeVisualConfig('gurun_ngarai').hideBorderTrees, true);
+  assert.equal(getBiomeVisualConfig('kota_terbengkalai').hideBorderTrees, true);
+  assert.equal(getBiomeVisualConfig('kota_mini').hideBorderTrees, false);
+  assert.equal(getBiomeVisualConfig('taman_dino').hideBorderTrees, false);
+  assert.equal(getBiomeVisualConfig('mega_ramp').hasFloatingClouds, true);
 });

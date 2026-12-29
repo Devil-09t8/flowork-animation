@@ -490,11 +490,11 @@ export function DriveHUD({
                 </div>
               );
             })()}
-            {onToggleBattle && telemetry.activeAssetId === 'roblox_avatar' && (
+            {onToggleBattle && Boolean(telemetry.activeAssetId) && (
               <button
                 type="button"
                 onClick={onToggleBattle}
-                title="Mode Tempur Roblox (perang & saling tembak)"
+                title="Mode Tempur (Kendaraan, Roblox & Ninja saling serang)"
                 className={`px-2 py-1 rounded text-[11px] font-bold cursor-pointer border transition-colors ${
                   battleActive
                     ? 'bg-red-500 text-white border-red-300'
