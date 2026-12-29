@@ -688,7 +688,7 @@ export function ProStudioModal({
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <label className="text-xs space-y-1 block">
-                    <span className="text-slate-400">Nama Channel</span>
+                    <span className="text-slate-400">Nama Channel (Watermark &amp; Neon Plank)</span>
                     <input
                       type="text"
                       value={brandingSettings.channelName}

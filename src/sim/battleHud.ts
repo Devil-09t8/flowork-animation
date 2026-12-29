@@ -303,24 +303,24 @@ export function computeBattleGameHudLayout(w: number, h: number): BattleGameHudL
   const compassY = topBarY + topBarH + Math.round(8 * scale);
 
   const subRowY = compassY + Math.round(34 * scale);
+  const padBottom = Math.round(h * (isPortrait ? 0.022 : 0.055));
   const radarSize = Math.round((isPortrait ? 204 : 182) * scale);
   const radarX = padX;
-  const radarY = subRowY;
+  const radarY = isPortrait ? h - padBottom - radarSize : subRowY;
 
+  // In 9:16 Shorts keep top clear: lower weapon card to bottom-right and stack kill feed cleanly above it
+  const weaponW = Math.round((isPortrait ? 390 : 340) * scale);
+  const weaponH = Math.round((isPortrait ? 124 : 108) * scale);
+  const weaponX = w - padX - weaponW;
+  const weaponY = isPortrait ? h - padBottom - weaponH : Math.round(h * 0.945) - weaponH;
+
+  const eventBadgeY = weaponY - Math.round(46 * scale);
   const killFeedW = Math.min(
     Math.round((isPortrait ? 430 : 390) * scale),
     Math.max(120, w - padX * 2 - radarSize - Math.round(24 * scale)),
   );
   const killFeedX = w - padX - killFeedW;
-  const killFeedY = subRowY;
-
-  // Stay cleanly above YouTube Shorts bottom title/audio bar in 9:16
-  const weaponW = Math.round((isPortrait ? 390 : 340) * scale);
-  const weaponH = Math.round((isPortrait ? 124 : 108) * scale);
-  const weaponX = w - padX - weaponW;
-  const weaponY = Math.round(h * (isPortrait ? 0.805 : 0.945)) - weaponH;
-
-  const eventBadgeY = weaponY - Math.round(46 * scale);
+  const killFeedY = isPortrait ? Math.max(subRowY, eventBadgeY - Math.round(138 * scale)) : subRowY;
   const streakCenterY = Math.round(h * (isPortrait ? 0.255 : 0.24));
 
   return {

@@ -576,13 +576,11 @@ export function BattleGameHud({
         )}
       </div>
 
-      {/* Top-Left Live Tactical Radar Minimap */}
+      {/* Tactical Radar Minimap (bottom-left in 9:16 Shorts, top-left in 16:9) */}
       <div
         className={`absolute ${
           isPortrait
-            ? showStudioOffset
-              ? 'top-[136px] left-3'
-              : 'top-[88px] left-3'
+            ? 'bottom-3 left-3'
             : showStudioOffset
               ? 'top-[56px] left-3'
               : 'top-3 left-3'
@@ -596,20 +594,16 @@ export function BattleGameHud({
         />
       </div>
 
-      {/* Top-Right Live Kill Feed */}
-      <div
-        className={`absolute ${
-          isPortrait
-            ? showStudioOffset
-              ? 'top-[136px] right-3'
-              : 'top-[88px] right-3'
-            : showStudioOffset
-              ? 'top-[102px] right-3'
-              : 'top-3 right-3'
-        }`}
-      >
-        <KillFeedList feed={killFeed} compact={isPortrait} />
-      </div>
+      {/* Kill Feed (top-right in 16:9; stacked inside bottom-right dock in 9:16 Shorts) */}
+      {!isPortrait && (
+        <div
+          className={`absolute ${
+            showStudioOffset ? 'top-[102px] right-3' : 'top-3 right-3'
+          }`}
+        >
+          <KillFeedList feed={killFeed} compact={false} />
+        </div>
+      )}
 
       {/* Center-Top Brief Kill Streak Banner (DOUBLE KO / TRIPLE KO / RAMPAGE / GODLIKE) */}
       {state.streakLabel && (
@@ -632,12 +626,13 @@ export function BattleGameHud({
         </div>
       )}
 
-      {/* Bottom-Right Weapon Loadout Card + Active World Event Alert (Shorts-safe bottom margin!) */}
+      {/* Bottom-Right Dock: Weapon Loadout Card + Event Alert (+ Kill Feed in 9:16 Shorts) */}
       <div
         className={`absolute right-3 flex flex-col items-end gap-1.5 ${
-          isPortrait ? 'bottom-[19%]' : 'bottom-4'
+          isPortrait ? 'bottom-3' : 'bottom-4'
         }`}
       >
+        {isPortrait && <KillFeedList feed={killFeed} compact={true} />}
         {state.activeEventBadge && <ActiveEventAlert badge={state.activeEventBadge} />}
         {state.weaponHud && (
           <WeaponLoadoutCard weapon={state.weaponHud} compact={isPortrait} />

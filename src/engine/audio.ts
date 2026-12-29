@@ -47,6 +47,7 @@ export class StudioAudioEngine {
   private autoDucking = true;
   private musicPlaying = false;
   private speechDuckUntil = 0;
+  private speechDuckTimer: number | null = null;
   private limiter: DynamicsCompressorNode | null = null;
   private sfxGainNode: GainNode | null = null;
   private sfxLimiter: DynamicsCompressorNode | null = null;
@@ -78,16 +79,25 @@ export class StudioAudioEngine {
 
   public unlock(skipInitialSfxLoad = false): void {
     if (this.started) {
-      if (this.ctx && (this.ctx.state === 'suspended' || (this.ctx.state as string) === 'interrupted')) {
-        void this.ctx.resume().catch(() => {});
+      if (this.ctx && this.ctx.state === 'closed') {
+        this.started = false;
+        this.ctx = null;
+        this.recordDest = null;
+        this.recordKeepaliveOsc = null;
+        this.recordKeepaliveGain = null;
+      } else {
+        if (this.ctx && (this.ctx.state === 'suspended' || (this.ctx.state as string) === 'interrupted')) {
+          void this.ctx.resume().catch(() => {});
+        }
+        if (this.musicEl && !this.musicSourceMap.has(this.musicEl)) {
+          this.connectMusicElementToGraph(this.musicEl);
+        }
+        this.ensureRecordDest();
+        if (!skipInitialSfxLoad && this.sfxBuffers.size === 0 && !this.sfxLoadPromise) {
+          void this.loadAiSfxPack();
+        }
+        return;
       }
-      if (this.musicEl && !this.musicSourceMap.has(this.musicEl)) {
-        this.connectMusicElementToGraph(this.musicEl);
-      }
-      if (!skipInitialSfxLoad && this.sfxBuffers.size === 0 && !this.sfxLoadPromise) {
-        void this.loadAiSfxPack();
-      }
-      return;
     }
     try {
       const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
@@ -362,18 +372,87 @@ export class StudioAudioEngine {
     }
   }
 
+  /** Rebuilds the MediaRecorder destination tap if its track ended or disconnected. */
+  private ensureRecordDest(): MediaStreamAudioDestinationNode | null {
+    if (!this.ctx || !this.limiter || typeof this.ctx.createMediaStreamDestination !== 'function') {
+      return null;
+    }
+    const existing = this.recordDest;
+    const hasLiveTrack = existing
+      ? existing.stream.getAudioTracks().some((t) => t.readyState === 'live')
+      : false;
+    if (existing && hasLiveTrack) {
+      return existing;
+    }
+    try {
+      const nextDest = this.ctx.createMediaStreamDestination();
+      this.limiter.connect(nextDest);
+      this.recordDest = nextDest;
+      if (this.recordKeepaliveOsc) {
+        try {
+          this.recordKeepaliveOsc.stop();
+          this.recordKeepaliveOsc.disconnect();
+          this.recordKeepaliveGain?.disconnect();
+        } catch {
+          // ignore
+        }
+        this.recordKeepaliveOsc = null;
+        this.recordKeepaliveGain = null;
+      }
+      return nextDest;
+    } catch {
+      return existing;
+    }
+  }
+
+  /**
+   * Resilient recovery helper called after file downloads, tab focus/visibility changes,
+   * recording stops, and by a lightweight watchdog so audio never stays stuck muted or suspended.
+   */
+  public ensureRunning(): void {
+    this.unlock();
+    if (this.ctx && this.ctx.state !== 'running') {
+      void this.ctx.resume().catch(() => {});
+    }
+    if (this.speechDuckUntil > 0 && performance.now() >= this.speechDuckUntil) {
+      this.speechDuckUntil = 0;
+    }
+    this.syncBusGains();
+    this.ensureRecordDest();
+    if (this.musicEl && this.musicSourceMap.has(this.musicEl)) {
+      if (this.musicEl.muted) this.musicEl.muted = false;
+      if (this.musicEl.volume !== 1) this.musicEl.volume = 1;
+    }
+  }
+
+  private scheduleSpeechDuck(durationMs: number): void {
+    this.speechDuckUntil = performance.now() + durationMs;
+    if (this.speechDuckTimer !== null && typeof window !== 'undefined') {
+      window.clearTimeout(this.speechDuckTimer);
+      this.speechDuckTimer = null;
+    }
+    if (typeof window !== 'undefined') {
+      this.speechDuckTimer = window.setTimeout(() => {
+        this.speechDuckTimer = null;
+        if (performance.now() >= this.speechDuckUntil) {
+          this.speechDuckUntil = 0;
+          this.syncBusGains();
+        }
+      }, durationMs + 60);
+    }
+    this.applyMusicDuckVolume();
+  }
+
   /**
    * Returns live audio tracks capturing the full mixed studio audio graph
    * (engine, SFX, screams, chimes, fireworks, birthday song, ambient, local playlist music)
    * for muxing into MediaRecorder MP4/WebM streams.
    */
   public getRecordingAudioTracks(): MediaStreamTrack[] {
-    this.unlock();
-    if (this.ctx && this.ctx.state !== 'running') {
-      void this.ctx.resume().catch(() => {});
-    }
-    if (!this.recordDest) return [];
-    return this.recordDest.stream.getAudioTracks().filter((t) => t.readyState === 'live');
+    this.ensureRunning();
+    const dest = this.ensureRecordDest();
+    if (!dest) return [];
+    return dest.stream.getAudioTracks().filter((t) => t.readyState === 'live');
   }
 
   /**
@@ -1145,8 +1224,7 @@ export class StudioAudioEngine {
     if (this.ttsSuppressed) return;
     // Duck music & engine firmly while educational speech plays so English/ID pronunciation stays crystal clear
     const estMs = Math.max(1200, Math.min(3400, 900 + text.length * 85));
-    this.speechDuckUntil = performance.now() + estMs;
-    this.applyMusicDuckVolume();
+    this.scheduleSpeechDuck(estMs);
     if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
     try {
       const synth = window.speechSynthesis;
@@ -1392,8 +1470,7 @@ export class StudioAudioEngine {
     try {
       const synth = window.speechSynthesis;
       synth.cancel();
-      this.speechDuckUntil = performance.now() + 2600;
-      this.applyMusicDuckVolume();
+      this.scheduleSpeechDuck(2600);
       const targetBcp = GLOBAL_LANGUAGES[langCode]?.bcp47 ?? 'en-US';
       const prefix = targetBcp.split('-')[0].toLowerCase();
       const utter = new SpeechSynthesisUtterance(text);
@@ -1588,9 +1665,16 @@ export class StudioAudioEngine {
     shaper.connect(subGain);
     subGain.connect(bus);
     this.sendEcho(subGain, 0.28);
-    sub.onended = () => {
+    let releasedBoom = false;
+    const releaseBoom = () => {
+      if (releasedBoom) return;
+      releasedBoom = true;
       this.activeExplosionVoices = Math.max(0, this.activeExplosionVoices - 1);
     };
+    sub.onended = releaseBoom;
+    if (typeof window !== 'undefined') {
+      window.setTimeout(releaseBoom, 950);
+    }
     sub.start(now);
     sub.stop(now + 0.68);
 
@@ -1782,9 +1866,16 @@ export class StudioAudioEngine {
     }
     gain.connect(bus);
     this.sendEcho(gain, spec.echoMix);
-    osc.onended = () => {
+    let releasedWeapon = false;
+    const releaseWeapon = () => {
+      if (releasedWeapon) return;
+      releasedWeapon = true;
       this.activeWeaponVoices = Math.max(0, this.activeWeaponVoices - 1);
     };
+    osc.onended = releaseWeapon;
+    if (typeof window !== 'undefined') {
+      window.setTimeout(releaseWeapon, Math.max(300, Math.round(spec.bodyDur * 1000) + 320));
+    }
     osc.start(now);
     osc.stop(now + Math.max(spec.bodyDur, 0.06) + 0.03);
   }

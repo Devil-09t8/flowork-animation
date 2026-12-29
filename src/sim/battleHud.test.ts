@@ -96,10 +96,19 @@ test('computeBattleGameHudLayout prevents overlaps across 9:16 Shorts and 16:9 w
     [1920, 1080],
     [720, 1280],
   ]) {
+    const isPortrait = h > w;
     const l = computeBattleGameHudLayout(w, h);
     assert.ok(l.radarX + l.radarSize < l.killFeedX, `Radar and kill feed must not overlap at ${w}x${h}`);
     assert.ok(l.radarY > l.compassY, `Radar must sit below compass strip at ${w}x${h}`);
     assert.ok(l.weaponX >= l.padX && l.weaponX + l.weaponW <= w - l.padX + 1, `Weapon card fits X at ${w}x${h}`);
-    assert.ok(l.weaponY + l.weaponH <= h * (h > w ? 0.82 : 0.96), `Weapon card stays in safe Y at ${w}x${h}`);
+    assert.ok(l.weaponY + l.weaponH <= h * 0.99, `Weapon card stays inside bottom margin at ${w}x${h}`);
+    if (isPortrait) {
+      assert.ok(l.radarY > h * 0.72, `Portrait radar must sit at bottom at ${w}x${h}`);
+      assert.ok(l.killFeedY > h * 0.6, `Portrait kill feed must sit in lower area at ${w}x${h}`);
+      assert.ok(l.killFeedY < l.weaponY, `Portrait kill feed must sit above weapon card at ${w}x${h}`);
+      assert.ok(l.weaponY + l.weaponH > h * 0.92, `Portrait weapon card must sit lower at ${w}x${h}`);
+    } else {
+      assert.ok(l.weaponY + l.weaponH <= h * 0.96, `Landscape weapon card stays in safe Y at ${w}x${h}`);
+    }
   }
 });

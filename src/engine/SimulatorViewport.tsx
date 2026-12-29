@@ -266,6 +266,7 @@ import {
   type EngineAudioCandidate,
   type StudioAudioEngine,
 } from './audio.ts';
+import { createNeonPlanksRig } from './neonPlanks.ts';
 
 export interface SimulatorViewportHandle {
   focusObject: (id: string) => void;
@@ -1358,6 +1359,10 @@ export const SimulatorViewport = forwardRef<SimulatorViewportHandle, SimulatorVi
       neonStageLight.position.set(0, 18, 0);
       scene.add(neonStageLight);
       let appliedWeatherMode: SceneThemeEffect = 'none';
+
+      // Two mandatory glowing 3D neon planks shown on ALL maps (floworkos.com + customizable LIKE/COMMENT/SUBSCRIBE channel name)
+      const neonPlanks = createNeonPlanksRig(propsRef.current.brandingSettings?.channelName);
+      scene.add(neonPlanks.group);
 
       // Waving 3D Rider Mascot ("orang-orangan") riding on the active vehicle during Birthday & Spelling Mode
       const riderGroup = new THREE.Group();
@@ -2485,6 +2490,12 @@ export const SimulatorViewport = forwardRef<SimulatorViewportHandle, SimulatorVi
           (borderTrunks.material as THREE.MeshStandardMaterial).color.set(biomeCfg.borderTrunkColor);
           (borderCrowns.material as THREE.MeshStandardMaterial).color.set(biomeCfg.borderCrownColor);
         }
+
+        // Always ground both mandatory neon planks solidly above terrain & water/lava on every map
+        neonPlanks.updatePlacement(t.size, (px, pz) => {
+          const gy = sampleTerrainHeight(t, px, pz);
+          return effWater !== null ? Math.max(effWater + 0.4, gy) : gy;
+        });
       };
 
       // Sync visual lighting / atmosphere
@@ -3833,7 +3844,10 @@ export const SimulatorViewport = forwardRef<SimulatorViewportHandle, SimulatorVi
               recordCustomName = undefined;
               recordCanvas = null;
               recordCtx = null;
-              propsRef.current.audioEngine.setRecordingActive(false);
+              if (!mediaRecorder) {
+                propsRef.current.audioEngine.setRecordingActive(false);
+              }
+              propsRef.current.audioEngine.ensureRunning();
               if (recordPrevSize) {
                 renderer.setPixelRatio(recordPrevSize.pr);
                 renderer.setSize(recordPrevSize.w, recordPrevSize.h, false);
@@ -10054,6 +10068,8 @@ export const SimulatorViewport = forwardRef<SimulatorViewportHandle, SimulatorVi
             hemi.intensity = 0.48;
           }
         }
+        neonPlanks.updateChannelName(cur.brandingSettings?.channelName);
+        neonPlanks.updatePulse(clockElapsed);
         if (wEffect !== 'none') {
           const pAttr = weatherGeo.getAttribute('position') as THREE.BufferAttribute;
           const fallMul = wEffect === 'storm' ? 3.8 : wEffect === 'rainbow_rain' ? 2.8 : wEffect === 'snow' ? 0.65 : -0.35;
@@ -10206,6 +10222,7 @@ export const SimulatorViewport = forwardRef<SimulatorViewportHandle, SimulatorVi
         shockwaveTex.dispose();
         rainStreakTex.dispose();
         softSnowTex.dispose();
+        neonPlanks.dispose();
         renderer.dispose();
       };
     }, []);

@@ -1417,15 +1417,39 @@ export default function App() {
   );
 
   const restoreMusicAfterDownload = useCallback(() => {
+    audioEngine.ensureRunning();
     if (userPausedMusicRef.current || !musicPlayingRef.current) return;
     if (musicTracksRef.current.length === 0) return;
-    audioEngine.unlock();
     audioEngine.setMusicFade(1);
     const el = musicAudioRef.current;
     if (el && el.paused && el.src) {
       void el.play().catch(() => {});
     }
   }, [audioEngine]);
+
+  // Keep AudioContext & background music alive across downloads, tab switches & focus shifts
+  useEffect(() => {
+    const onRecover = () => {
+      if (document.hidden) return;
+      restoreMusicAfterDownload();
+    };
+    window.addEventListener('focus', onRecover);
+    document.addEventListener('visibilitychange', onRecover);
+    return () => {
+      window.removeEventListener('focus', onRecover);
+      document.removeEventListener('visibilitychange', onRecover);
+    };
+  }, [restoreMusicAfterDownload]);
+
+  // Lightweight audio watchdog during active battle, music playback, or recording
+  useEffect(() => {
+    if (!musicPlaying && !battleSettings.active && !isRecordingVideo && !directorRecording) return;
+    const timer = window.setInterval(() => {
+      if (document.hidden) return;
+      restoreMusicAfterDownload();
+    }, 1500);
+    return () => window.clearInterval(timer);
+  }, [musicPlaying, battleSettings.active, isRecordingVideo, directorRecording, restoreMusicAfterDownload]);
 
   const ensureMusicPlayingForRecording = useCallback(() => {
     audioEngine.unlock();
@@ -3575,26 +3599,28 @@ export default function App() {
               a.rel = 'noopener';
               document.body.appendChild(a);
               a.click();
-              window.setTimeout(() => a.remove(), 250);
-              // Also auto-download companion YouTube Title/Description/Hashtags pack (.txt)
+              window.setTimeout(() => a.remove(), 400);
+              // Keep background music & AudioContext alive immediately after video download fires
+              window.setTimeout(() => restoreMusicAfterDownload(), 120);
+              // Stagger companion YouTube Title/Description/Hashtags pack (.txt) so Chromium never drops downloads or interrupts audio focus
               const txtBlob = new Blob([formatMetadataTextFile(ytMeta)], {
                 type: 'text/plain;charset=utf-8',
               });
               const txtUrl = URL.createObjectURL(txtBlob);
-              const ta = document.createElement('a');
-              ta.href = txtUrl;
-              ta.download = `${safeBase}-youtube-pack.txt`;
-              ta.rel = 'noopener';
-              document.body.appendChild(ta);
-              ta.click();
               window.setTimeout(() => {
-                ta.remove();
-                URL.revokeObjectURL(txtUrl);
-              }, 800);
-              // Keep background music & AudioContext alive after browser download completes
-              restoreMusicAfterDownload();
-              window.setTimeout(() => restoreMusicAfterDownload(), 350);
-              window.setTimeout(() => restoreMusicAfterDownload(), 1100);
+                const ta = document.createElement('a');
+                ta.href = txtUrl;
+                ta.download = `${safeBase}-youtube-pack.txt`;
+                ta.rel = 'noopener';
+                document.body.appendChild(ta);
+                ta.click();
+                window.setTimeout(() => {
+                  ta.remove();
+                  URL.revokeObjectURL(txtUrl);
+                }, 2500);
+                restoreMusicAfterDownload();
+              }, 500);
+              window.setTimeout(() => restoreMusicAfterDownload(), 1400);
             }
           };
           if (rawFrame) {
