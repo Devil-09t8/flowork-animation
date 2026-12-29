@@ -720,6 +720,11 @@ export function computeBattleMovement(
   const toPatrolX = px / pDist;
   const toPatrolZ = pz / pDist;
 
+  const smoothstep01 = (edge0: number, edge1: number, x: number): number => {
+    const t = Math.max(0, Math.min(1, (x - edge0) / Math.max(0.0001, edge1 - edge0)));
+    return t * t * (3 - 2 * t);
+  };
+
   let moveX = 0;
   let moveZ = 0;
   let desiredSpeed = cruiseSpeed;
@@ -734,19 +739,22 @@ export function computeBattleMovement(
     moveX = -toX * 0.72 + toPatrolX * 0.35 + rightX * 0.35;
     moveZ = -toZ * 0.72 + toPatrolZ * 0.35 + rightZ * 0.35;
     desiredSpeed = cruiseSpeed * 1.32;
-  } else if (dist > 28) {
-    moveX = toX + rightX * 0.28;
-    moveZ = toZ + rightZ * 0.28;
-    desiredSpeed = cruiseSpeed * 1.24;
-  } else if (dist > 14) {
-    moveX = rightX * 0.88 + toPatrolX * 0.32;
-    moveZ = rightZ * 0.88 + toPatrolZ * 0.32;
-    desiredSpeed = cruiseSpeed * 1.06;
   } else {
-    // Break contact aggressively when too close so nobody stacks in one spot
-    moveX = -toX * 0.85 + rightX * 0.55;
-    moveZ = -toZ * 0.85 + rightZ * 0.55;
-    desiredSpeed = cruiseSpeed * 1.18;
+    // Smoothly blend retreat (<13m) <-> flank/strafe (13-28m) <-> advance (>28m) to eliminate boundary jitter
+    const closeW = 1 - smoothstep01(11, 17, dist);
+    const farW = smoothstep01(24, 33, dist);
+    const midW = Math.max(0, 1 - closeW - farW);
+
+    const farX = toX + rightX * 0.28;
+    const farZ = toZ + rightZ * 0.28;
+    const midX = rightX * 0.88 + toPatrolX * 0.32;
+    const midZ = rightZ * 0.88 + toPatrolZ * 0.32;
+    const nearX = -toX * 0.85 + rightX * 0.55;
+    const nearZ = -toZ * 0.85 + rightZ * 0.55;
+
+    moveX = farX * farW + midX * midW + nearX * closeW;
+    moveZ = farZ * farW + midZ * midW + nearZ * closeW;
+    desiredSpeed = cruiseSpeed * (1.24 * farW + 1.06 * midW + 1.18 * closeW);
   }
 
   const moveLen = Math.hypot(moveX, moveZ) || 1;
@@ -758,7 +766,10 @@ export function computeBattleMovement(
 
   const aimYaw = Math.atan2(-toX, -toZ);
   const dYaw = wrapAngleRad(aimYaw - selfYaw);
-  const nextYaw = selfYaw + Math.max(-6.8 * safeDt, Math.min(6.8 * safeDt, dYaw));
+  const yawAlpha = 1 - Math.exp(-8.5 * safeDt);
+  const yawStep = dYaw * yawAlpha;
+  const maxStep = 6.8 * safeDt;
+  const nextYaw = selfYaw + Math.max(-maxStep, Math.min(maxStep, yawStep));
   const facingAligned = Math.abs(wrapAngleRad(aimYaw - nextYaw)) < 0.75;
 
   return {

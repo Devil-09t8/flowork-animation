@@ -1499,6 +1499,9 @@ export const SimulatorViewport = forwardRef<SimulatorViewportHandle, SimulatorVi
       const robloxPunchUntilMap = new Map<string, number>();
       const robloxPunchCooldownMap = new Map<string, number>();
       const robloxRecoilUntilMap = new Map<string, number>();
+      const robloxWalkPhaseMap = new Map<string, number>();
+      const battleRepelVelMap = new Map<string, { x: number; z: number }>();
+      const battleSmoothYMap = new Map<string, number>();
       let boatWakeTickAt = 0;
       let fireFlameTickAt = 0;
       let fireCrackleAt = 0;
@@ -3639,15 +3642,15 @@ export const SimulatorViewport = forwardRef<SimulatorViewportHandle, SimulatorVi
             offCtx.drawImage(canvas, crop.sx, crop.sy, crop.sw, crop.sh, 0, 0, offCanvas.width, offCanvas.height);
             drawAllRecordOverlays(offCtx, offCanvas.width, offCanvas.height);
 
-            // Unlock Web Audio and mux live mixed audio tracks (engine, SFX, chimes, fireworks, birthday song, local music) with video!
-            propsRef.current.audioEngine.unlock();
+            // Unlock Web Audio, keep recording stream active, and mux live mixed audio tracks (screams, SFX, music) with video!
+            propsRef.current.audioEngine.setRecordingActive(true);
             const videoStream = offCanvas.captureStream(30);
             const audioTracks = propsRef.current.audioEngine.getRecordingAudioTracks();
             const stream = new MediaStream([
               ...videoStream.getVideoTracks(),
               ...audioTracks,
             ]);
-            const candidates = getRecordMimeCandidates(preferredFormat).filter((m) =>
+            const candidates = getRecordMimeCandidates(preferredFormat, audioTracks.length > 0).filter((m) =>
               MediaRecorder.isTypeSupported(m),
             );
             const fallbackMime = pickRecordMimeType((m) => MediaRecorder.isTypeSupported(m));
@@ -3690,6 +3693,7 @@ export const SimulatorViewport = forwardRef<SimulatorViewportHandle, SimulatorVi
               recordCustomName = undefined;
               recordCanvas = null;
               recordCtx = null;
+              propsRef.current.audioEngine.setRecordingActive(false);
               if (recordPrevSize) {
                 renderer.setPixelRatio(recordPrevSize.pr);
                 renderer.setSize(recordPrevSize.w, recordPrevSize.h, false);
@@ -3731,6 +3735,7 @@ export const SimulatorViewport = forwardRef<SimulatorViewportHandle, SimulatorVi
             );
             return true;
           } catch {
+            propsRef.current.audioEngine.setRecordingActive(false);
             recordCanvas = null;
             recordCtx = null;
             if (recordPrevSize) {
@@ -4246,7 +4251,7 @@ export const SimulatorViewport = forwardRef<SimulatorViewportHandle, SimulatorVi
           });
         }
 
-        // Shared authentic Roblox R6 walk/punch/recoil/celebrate animator (used in both Play & Mode Eja Kata!)
+        // Shared authentic Roblox R6 walk/punch/recoil/celebrate animator with smooth accumulated phase (zero jitter!)
         const animateRobloxWalkPose = (
           rig: ModelRig,
           id: string,
@@ -4254,36 +4259,46 @@ export const SimulatorViewport = forwardRef<SimulatorViewportHandle, SimulatorVi
           celebrating = false,
         ) => {
           const moving = speedAbs > 0.25;
-          const freq = Math.max(6.5, Math.min(13.5, speedAbs * 0.95));
-          const phase = clockElapsed * freq;
-          const swing = moving ? Math.sin(phase) * 0.78 : 0;
+          const freq = Math.max(6.0, Math.min(12.5, speedAbs * 0.72));
+          const prevPhase = robloxWalkPhaseMap.get(id) ?? 0;
+          const phase = prevPhase + (moving ? dt * freq : 0);
+          robloxWalkPhaseMap.set(id, phase > Math.PI * 200 ? phase % (Math.PI * 2) : phase);
+          const swingAmp = moving ? Math.min(0.78, speedAbs * 0.065) : 0;
+          const targetSwing = moving ? Math.sin(phase) * swingAmp : 0;
+          const blend = 1 - Math.exp(-16 * dt);
           const [legL, legR, armL, armR] = rig.limbs;
           if (celebrating) {
-            if (legL) legL.rotation.x = Math.sin(clockElapsed * 10) * 0.28;
-            if (legR) legR.rotation.x = -Math.sin(clockElapsed * 10) * 0.28;
-            if (armL) armL.rotation.x = 2.6 + Math.sin(clockElapsed * 12) * 0.35;
-            if (armR) armR.rotation.x = 1.46;
-            rig.bodyGroup.position.y = Math.abs(Math.sin(clockElapsed * 9)) * 0.42;
-            rig.bodyGroup.rotation.set(0, 0, Math.sin(clockElapsed * 6) * 0.06);
+            if (legL) legL.rotation.x += (Math.sin(phase * 1.1) * 0.28 - legL.rotation.x) * blend;
+            if (legR) legR.rotation.x += (-Math.sin(phase * 1.1) * 0.28 - legR.rotation.x) * blend;
+            if (armL) armL.rotation.x += (2.6 + Math.sin(phase * 1.2) * 0.35 - armL.rotation.x) * blend;
+            if (armR) armR.rotation.x += (1.46 - armR.rotation.x) * blend;
+            const celY = Math.abs(Math.sin(phase)) * 0.42;
+            rig.bodyGroup.position.y += (celY - rig.bodyGroup.position.y) * blend;
+            rig.bodyGroup.rotation.set(0, 0, Math.sin(phase * 0.6) * 0.06);
             return;
           }
-          if (legL) legL.rotation.x = swing;
-          if (legR) legR.rotation.x = -swing;
-          if (armL) armL.rotation.x = -swing;
+          if (legL) legL.rotation.x += (targetSwing - legL.rotation.x) * blend;
+          if (legR) legR.rotation.x += (-targetSwing - legR.rotation.x) * blend;
+          if (armL) armL.rotation.x += (-targetSwing - armL.rotation.x) * blend;
           if (armR) {
             const punchUntil = robloxPunchUntilMap.get(id) ?? -99;
             const recoilUntil = robloxRecoilUntilMap.get(id) ?? -99;
+            let targetArmR = 1.46 + (moving ? Math.sin(phase) * 0.05 : 0);
             if (clockElapsed < punchUntil) {
               const pT = 1 - (punchUntil - clockElapsed) / 0.32;
-              armR.rotation.x = 1.46 + Math.sin(Math.min(1, pT) * Math.PI) * 0.46;
+              targetArmR = 1.46 + Math.sin(Math.min(1, pT) * Math.PI) * 0.46;
             } else if (clockElapsed < recoilUntil) {
-              armR.rotation.x = 1.84;
-            } else {
-              armR.rotation.x = 1.46 + (moving ? Math.sin(phase) * 0.06 : 0);
+              targetArmR = 1.84;
             }
+            armR.rotation.x += (targetArmR - armR.rotation.x) * blend;
           }
-          rig.bodyGroup.position.y = moving ? Math.abs(Math.sin(phase)) * 0.16 : 0;
-          rig.bodyGroup.rotation.set(moving ? 0.06 : 0, 0, moving ? Math.cos(phase) * 0.035 : 0);
+          const targetBob = moving ? Math.abs(Math.sin(phase)) * 0.14 : 0;
+          rig.bodyGroup.position.y += (targetBob - rig.bodyGroup.position.y) * blend;
+          const targetLeanX = moving ? 0.055 : 0;
+          const targetLeanZ = moving ? Math.cos(phase) * 0.03 : 0;
+          rig.bodyGroup.rotation.x += (targetLeanX - rig.bodyGroup.rotation.x) * blend;
+          rig.bodyGroup.rotation.y = 0;
+          rig.bodyGroup.rotation.z += (targetLeanZ - rig.bodyGroup.rotation.z) * blend;
         };
 
         // Dedicated clean Word Spelling Track ("ARKA,CAVA,SHANON,BUDI" — exact 5s/letter, ZERO clutter/wrong hits!)
@@ -5287,6 +5302,8 @@ export const SimulatorViewport = forwardRef<SimulatorViewportHandle, SimulatorVi
             }
           });
           battleAgentMap.clear();
+          battleRepelVelMap.clear();
+          battleSmoothYMap.clear();
           battleRagdollMap.clear();
           activeAirDrop = null;
           airDropGroup.visible = false;
@@ -6044,24 +6061,35 @@ export const SimulatorViewport = forwardRef<SimulatorViewportHandle, SimulatorVi
               effMoveMode,
             );
 
-            // Soft anti-clump repulsion so fighters never bunch up in one spot
-            let finalX = move.x;
-            let finalZ = move.z;
+            // Damped anti-clump repulsion so fighters glide smoothly apart instead of vibrating
+            let pushForceX = 0;
+            let pushForceZ = 0;
             for (const [otherId, otherEntry] of combatantEntries) {
               if (otherId === id || !otherEntry.rig.root.visible) continue;
-              const rx = finalX - otherEntry.rig.root.position.x;
-              const rz = finalZ - otherEntry.rig.root.position.z;
+              const rx = move.x - otherEntry.rig.root.position.x;
+              const rz = move.z - otherEntry.rig.root.position.z;
               const rDist = Math.hypot(rx, rz);
-              if (rDist > 0.01 && rDist < 15) {
-                const push = ((15 - rDist) / 15) * 14 * dt;
-                finalX += (rx / rDist) * push;
-                finalZ += (rz / rDist) * push;
+              if (rDist > 0.05 && rDist < 15) {
+                const strength = ((15 - rDist) / 15) * 9.5;
+                pushForceX += (rx / rDist) * strength;
+                pushForceZ += (rz / rDist) * strength;
               }
             }
-            finalX = Math.max(-arenaLimit, Math.min(arenaLimit, finalX));
-            finalZ = Math.max(-arenaLimit, Math.min(arenaLimit, finalZ));
+            const repelVel = battleRepelVelMap.get(id) ?? { x: 0, z: 0 };
+            const repelSmooth = 1 - Math.exp(-8 * dt);
+            repelVel.x += (pushForceX - repelVel.x) * repelSmooth;
+            repelVel.z += (pushForceZ - repelVel.z) * repelSmooth;
+            battleRepelVelMap.set(id, repelVel);
 
-            const gy = sampleWorldGround(cur.terrain, objs, finalX, finalZ);
+            const finalX = Math.max(-arenaLimit, Math.min(arenaLimit, move.x + repelVel.x * dt));
+            const finalZ = Math.max(-arenaLimit, Math.min(arenaLimit, move.z + repelVel.z * dt));
+
+            const rawGy = sampleWorldGround(cur.terrain, objs, finalX, finalZ);
+            const prevGy = battleSmoothYMap.get(id);
+            const gy = prevGy === undefined || Math.abs(rawGy - prevGy) > 3.5
+              ? rawGy
+              : prevGy + (rawGy - prevGy) * (1 - Math.exp(-18 * dt));
+            battleSmoothYMap.set(id, gy);
             entry.rig.root.position.set(finalX, gy, finalZ);
             entry.rig.root.rotation.y = move.rotationY;
             entry.shadowDisc.position.set(finalX, gy + 0.04, finalZ);
@@ -7486,8 +7514,12 @@ export const SimulatorViewport = forwardRef<SimulatorViewportHandle, SimulatorVi
               lookPtX = aimPt.x;
               lookPtY = aimPt.y;
               lookPtZ = aimPt.z;
-              // Snap hero facing straight onto the exact sniper aim point
-              battleHeroEntry.rig.root.rotation.y = Math.atan2(-dx, -dz);
+              // Smoothly align hero facing straight onto the sniper aim point without sudden snap jitter
+              const targetHeroYaw = Math.atan2(-dx, -dz);
+              let dyaw = targetHeroYaw - battleHeroEntry.rig.root.rotation.y;
+              while (dyaw > Math.PI) dyaw -= Math.PI * 2;
+              while (dyaw < -Math.PI) dyaw += Math.PI * 2;
+              battleHeroEntry.rig.root.rotation.y += dyaw * (1 - Math.exp(-16 * dt));
             }
             _camDesired.set(
               fp.x - aimDirX * 0.45,

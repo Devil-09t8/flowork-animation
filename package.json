@@ -6,8 +6,9 @@
   "scripts": {
     "plugins:sync": "node scripts/sync-plugins.mjs",
     "music:sync": "node scripts/sync-music.mjs",
-    "predev": "node scripts/sync-plugins.mjs && node scripts/sync-music.mjs",
-    "prebuild": "node scripts/sync-plugins.mjs && node scripts/sync-music.mjs",
+    "sfx:sync": "node scripts/sync-sfx.mjs --init",
+    "predev": "node scripts/sync-plugins.mjs && node scripts/sync-music.mjs && node scripts/sync-sfx.mjs",
+    "prebuild": "node scripts/sync-plugins.mjs && node scripts/sync-music.mjs && node scripts/sync-sfx.mjs",
     "dev": "vite --port=3000 --host=0.0.0.0",
     "build": "vite build",
     "desktop": "node scripts/desktop-server.mjs --open",

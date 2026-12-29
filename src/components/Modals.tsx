@@ -215,6 +215,9 @@ interface AudioMusicPanelProps {
   onNextTrack: () => void;
   onPrevTrack: () => void;
   onTestSfx?: (kind: 'shot' | 'explosion' | 'crash' | 'scream' | 'groan' | 'rage' | 'yelp' | 'cheer' | 'letter') => void;
+  sfxStats?: { totalFiles: number; folderCount: number };
+  onRescanSfx?: () => void;
+  rescanningSfx?: boolean;
   onClose: () => void;
 }
 
@@ -233,6 +236,9 @@ export function AudioMusicPanel({
   onNextTrack,
   onPrevTrack,
   onTestSfx,
+  sfxStats,
+  onRescanSfx,
+  rescanningSfx = false,
   onClose,
 }: AudioMusicPanelProps) {
   const fileRef = useRef<HTMLInputElement | null>(null);
@@ -320,14 +326,32 @@ export function AudioMusicPanel({
 
       {onTestSfx && (
         <div className="rounded-lg bg-slate-900/75 border border-rose-500/30 p-2 space-y-1.5">
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-1">
             <span className="text-[10px] font-bold uppercase tracking-wider text-rose-300">
-              Suara AI Gemini (Auto Main)
+              Suara Folder SFX (Random)
             </span>
             <span className="text-[9px] text-emerald-300 font-semibold">Auto Rekam</span>
           </div>
+          <div className="flex items-center justify-between gap-1.5">
+            <span className="text-[9.5px] font-mono-num text-slate-300">
+              {sfxStats
+                ? `${sfxStats.totalFiles} file · ${sfxStats.folderCount} folder aktif`
+                : 'Auto-deteksi public/sfx/'}
+            </span>
+            {onRescanSfx && (
+              <button
+                type="button"
+                onClick={onRescanSfx}
+                disabled={rescanningSfx}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-rose-500/20 hover:bg-rose-500/35 border border-rose-400/40 text-[9.5px] font-bold text-rose-100 cursor-pointer disabled:opacity-50 transition-colors"
+              >
+                <RefreshCw className={`w-2.5 h-2.5 ${rescanningSfx ? 'animate-spin' : ''}`} />
+                {rescanningSfx ? 'Scanning...' : 'Scan Ulang SFX'}
+              </button>
+            )}
+          </div>
           <p className="text-[9.5px] leading-snug text-slate-400">
-            Otomatis berbunyi saat meledak, KO, tabrakan, boss menyerang &amp; menang (WAV AI nyata, ikut terekam di Short).
+            Tiap folder di <code className="text-rose-200">public/sfx/</code> diputar acak anti-ulang (teriakan, tabrakan, huruf, angka). Jika folder ada file, TTS otomatis dilewati agar 100% terekam.
           </p>
           <div className="grid grid-cols-3 gap-1">
             {(

@@ -5,6 +5,7 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { syncPlugins } from './sync-plugins.mjs';
 import { syncMusic } from './sync-music.mjs';
+import { syncSfx } from './sync-sfx.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, '..');
@@ -124,6 +125,7 @@ export function createDesktopServer(options = {}) {
   const targetRoot = options.rootDir ? path.resolve(options.rootDir) : rootDir;
   const distDir = path.join(targetRoot, 'dist');
   const publicMusicDir = path.join(targetRoot, 'public/music');
+  const publicSfxDir = path.join(targetRoot, 'public/sfx');
   const publicPluginsDir = path.join(targetRoot, 'public/plugins');
 
   return http.createServer((req, res) => {
@@ -137,6 +139,21 @@ export function createDesktopServer(options = {}) {
       res.setHeader('Content-Type', 'application/json; charset=utf-8');
       res.setHeader('Cache-Control', 'no-store');
       res.end(JSON.stringify({ version: 1, tracks: manifest.tracks }));
+      return;
+    }
+
+    if (pathname === '/sfx/manifest.json') {
+      const manifest = syncSfx(targetRoot);
+      res.statusCode = 200;
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-store');
+      res.end(
+        JSON.stringify({
+          version: 2,
+          totalFiles: manifest.totalFiles,
+          folders: manifest.folders,
+        }),
+      );
       return;
     }
 
@@ -154,6 +171,20 @@ export function createDesktopServer(options = {}) {
     if (pathname.startsWith('/music/')) {
       const rel = pathname.slice('/music/'.length);
       const livePath = resolveSafeSubpath(publicMusicDir, rel);
+      if (!livePath) {
+        res.statusCode = 404;
+        res.end('Not found');
+        return;
+      }
+      if (sendFile(req, res, livePath, 'no-cache')) return;
+      res.statusCode = 404;
+      res.end('Not found');
+      return;
+    }
+
+    if (pathname.startsWith('/sfx/')) {
+      const rel = pathname.slice('/sfx/'.length);
+      const livePath = resolveSafeSubpath(publicSfxDir, rel);
       if (!livePath) {
         res.statusCode = 404;
         res.end('Not found');
@@ -258,6 +289,7 @@ if (isDirect) {
 
   const pluginInfo = syncPlugins();
   const musicInfo = syncMusic(rootDir);
+  const sfxInfo = syncSfx(rootDir);
   const url = `http://127.0.0.1:${port}`;
   const server = createDesktopServer({ rootDir });
 
@@ -279,6 +311,7 @@ if (isDirect) {
     console.log('  FLOW-ANIMATION Desktop Studio');
     console.log(`  URL    : ${url}`);
     console.log(`  Music  : ${musicInfo.trackCount} lagu di public/music/`);
+    console.log(`  SFX    : ${sfxInfo.totalFiles} audio (${sfxInfo.folderCount} folder) di public/sfx/`);
     console.log(`  Plugin : ${pluginInfo.runtimeObjectCount} objek, ${pluginInfo.runtimeMapCount} peta runtime`);
     console.log('  Tekan Ctrl+C untuk menutup server lokal.');
     console.log('===============================================');

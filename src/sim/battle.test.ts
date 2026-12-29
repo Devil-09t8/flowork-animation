@@ -216,6 +216,14 @@ test('computeBattleMovement sprints, circle-strafes, and backpedals cleanly in b
     106,
   );
   assert.ok(close.z > 0, 'Should backpedal when too close');
+
+  // Verify smooth transition across former 14m & 28m cliffs (no sudden reversal jitter!)
+  const b1 = computeBattleMovement({ x: 0, y: 0, z: 0 }, 0, { x: 0, y: 0, z: -27.9 }, { x: 0, z: 0 }, 1, 11, 0.05, 106);
+  const b2 = computeBattleMovement({ x: 0, y: 0, z: 0 }, 0, { x: 0, y: 0, z: -28.1 }, { x: 0, z: 0 }, 1, 11, 0.05, 106);
+  assert.ok(Math.hypot(b2.x - b1.x, b2.z - b1.z) < 0.08, 'Transition near 28m must be smooth');
+  const n1 = computeBattleMovement({ x: 0, y: 0, z: 0 }, 0, { x: 0, y: 0, z: -13.9 }, { x: 0, z: 0 }, 1, 11, 0.05, 106);
+  const n2 = computeBattleMovement({ x: 0, y: 0, z: 0 }, 0, { x: 0, y: 0, z: -14.1 }, { x: 0, z: 0 }, 1, 11, 0.05, 106);
+  assert.ok(Math.hypot(n2.x - n1.x, n2.z - n1.z) < 0.08, 'Transition near 14m must be smooth');
 });
 
 test('applyBattleDamage triggers KO, respects durability scales, and sets respawn timer', () => {

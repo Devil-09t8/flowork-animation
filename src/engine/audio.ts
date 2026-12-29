@@ -1,9 +1,19 @@
 import * as THREE from 'three';
 import type { EngineSoundClass } from '../sim/types.ts';
-import { getLetterNoteFreq, getShapeLabel, getShapeNoteFreq, normalizeAlphabetLetter } from '../sim/pluggable.ts';
+import { getLetterNoteFreq, getShapeLabel, getShapeNoteFreq, normalizeAlphabetLetter, normalizeShapeKind } from '../sim/pluggable.ts';
 import { getAnimalEduInfo, getNumberNoteFreq, getNumberWordEn, getNumberWordId, normalizeNumberValue } from '../sim/edu.ts';
 import { GLOBAL_LANGUAGES, getPhonicsInfo, type GlobalLangCode } from '../sim/studioPro.ts';
 import { clampVolumeUnit, computeIndependentBusGains } from '../sim/musicLibrary.ts';
+import {
+  buildAnimalSfxKey,
+  buildLetterSfxKey,
+  buildNumberSfxKey,
+  buildShapeSfxKey,
+  getWeaponSfxFolderCandidates,
+  normalizeSfxFolderKey,
+  normalizeSfxManifest,
+  pickRandomIndexAntiRepeat,
+} from '../sim/sfxLibrary.ts';
 import {
   VOCAL_FORMANT_PRESETS,
   computeDuckFactors,
@@ -52,7 +62,8 @@ export class StudioAudioEngine {
   private driveCurves = new Map<number, Float32Array<ArrayBuffer>>();
   private echoInput: GainNode | null = null;
   private sfxBuffers = new Map<string, AudioBuffer[]>();
-  private sfxPackLoading = false;
+  private lastSfxIdxByFolder = new Map<string, number>();
+  private sfxLoadPromise: Promise<number> | null = null;
   private lastAutoExplodeReactAt = -99;
   private lastAutoCrashReactAt = -99;
 
@@ -62,11 +73,19 @@ export class StudioAudioEngine {
   private musicFade = 1;
   private recordDest: MediaStreamAudioDestinationNode | null = null;
   private musicSourceMap = new WeakMap<HTMLAudioElement, MediaElementAudioSourceNode>();
+  private recordKeepaliveOsc: OscillatorNode | null = null;
+  private recordKeepaliveGain: GainNode | null = null;
 
-  public unlock(): void {
+  public unlock(skipInitialSfxLoad = false): void {
     if (this.started) {
-      if (this.ctx?.state === 'suspended') {
-        void this.ctx.resume();
+      if (this.ctx && (this.ctx.state === 'suspended' || (this.ctx.state as string) === 'interrupted')) {
+        void this.ctx.resume().catch(() => {});
+      }
+      if (this.musicEl && !this.musicSourceMap.has(this.musicEl)) {
+        this.connectMusicElementToGraph(this.musicEl);
+      }
+      if (!skipInitialSfxLoad && this.sfxBuffers.size === 0 && !this.sfxLoadPromise) {
+        void this.loadAiSfxPack();
       }
       return;
     }
@@ -177,7 +196,9 @@ export class StudioAudioEngine {
       noiseSrc.start();
 
       this.started = true;
-      void this.loadAiSfxPack();
+      if (!skipInitialSfxLoad) {
+        void this.loadAiSfxPack();
+      }
       if (this.musicEl) {
         this.connectMusicElementToGraph(this.musicEl);
       }
@@ -186,45 +207,68 @@ export class StudioAudioEngine {
     }
   }
 
-  /** Preloads real Gemini AI WAV clips from /sfx/manifest.json into Web Audio buffers (captured in recordings). */
-  public async loadAiSfxPack(): Promise<number> {
-    if (!this.ctx || this.sfxPackLoading || this.sfxBuffers.size > 0) {
+  /** Preloads real folder-based audio clips from /sfx/manifest.json into Web Audio buffers (100% captured in recordings). */
+  public async loadAiSfxPack(forceRescan = false): Promise<number> {
+    if (!this.ctx) {
       return this.getAiSfxCount();
     }
-    this.sfxPackLoading = true;
-    try {
-      const res = await fetch('/sfx/manifest.json', { cache: 'no-store' });
-      if (!res.ok) return 0;
-      const manifest = (await res.json()) as Record<string, string[]>;
-      const ctx = this.ctx;
-      if (!ctx) return 0;
-      await Promise.all(
-        Object.entries(manifest).map(async ([category, urls]) => {
-          const decoded: AudioBuffer[] = [];
-          await Promise.all(
-            urls.map(async (url) => {
-              try {
-                const audioRes = await fetch(url);
-                if (!audioRes.ok) return;
-                const ab = await audioRes.arrayBuffer();
-                const buf = await ctx.decodeAudioData(ab);
-                decoded.push(buf);
-              } catch {
-                // Skip unreadable clip cleanly
-              }
-            }),
-          );
-          if (decoded.length > 0) {
-            this.sfxBuffers.set(category, decoded);
-          }
-        }),
-      );
-    } catch {
-      // Gracefully keep procedural fallback if offline
-    } finally {
-      this.sfxPackLoading = false;
+    if (this.sfxLoadPromise) {
+      await this.sfxLoadPromise;
+      if (!forceRescan) {
+        return this.getAiSfxCount();
+      }
+    } else if (!forceRescan && this.sfxBuffers.size > 0) {
+      return this.getAiSfxCount();
     }
-    return this.getAiSfxCount();
+
+    const run = (async (): Promise<number> => {
+      try {
+        const res = await fetch('/sfx/manifest.json', { cache: 'no-store' });
+        if (!res.ok) return this.getAiSfxCount();
+        const rawManifest = (await res.json()) as unknown;
+        const manifest = normalizeSfxManifest(rawManifest);
+        const ctx = this.ctx;
+        if (!ctx) return 0;
+        const nextBuffers = new Map<string, AudioBuffer[]>();
+        await Promise.all(
+          Object.entries(manifest.folders).map(async ([folderKey, urls]) => {
+            const decoded: AudioBuffer[] = [];
+            await Promise.all(
+              urls.map(async (url) => {
+                try {
+                  const audioRes = await fetch(url, forceRescan ? { cache: 'no-store' } : undefined);
+                  if (!audioRes.ok) return;
+                  const ab = await audioRes.arrayBuffer();
+                  const buf = await ctx.decodeAudioData(ab);
+                  decoded.push(buf);
+                } catch {
+                  // Skip unreadable clip cleanly
+                }
+              }),
+            );
+            if (decoded.length > 0) {
+              nextBuffers.set(folderKey, decoded);
+            }
+          }),
+        );
+        this.sfxBuffers = nextBuffers;
+        for (const existingKey of Array.from(this.lastSfxIdxByFolder.keys())) {
+          if (!nextBuffers.has(existingKey)) {
+            this.lastSfxIdxByFolder.delete(existingKey);
+          }
+        }
+      } catch {
+        // Gracefully keep existing buffers / procedural fallback if offline
+      }
+      return this.getAiSfxCount();
+    })();
+
+    this.sfxLoadPromise = run.finally(() => {
+      if (this.sfxLoadPromise === run) {
+        this.sfxLoadPromise = null;
+      }
+    });
+    return this.sfxLoadPromise;
   }
 
   public getAiSfxCount(): number {
@@ -235,14 +279,31 @@ export class StudioAudioEngine {
     return total;
   }
 
+  public getSfxLibraryStats(): { totalFiles: number; folderCount: number } {
+    return {
+      totalFiles: this.getAiSfxCount(),
+      folderCount: this.sfxBuffers.size,
+    };
+  }
+
+  public async rescanSfxFolders(): Promise<{ totalFiles: number; folderCount: number }> {
+    this.unlock(true);
+    await this.loadAiSfxPack(true);
+    return this.getSfxLibraryStats();
+  }
+
   private playAiBuffer(
     category: string,
     opts?: { gain?: number; rateMin?: number; rateMax?: number; echoMix?: number },
   ): boolean {
     if (!this.ctx || !this.masterGain || this.muted) return false;
-    const pool = this.sfxBuffers.get(category);
+    const key = normalizeSfxFolderKey(category);
+    const pool = this.sfxBuffers.get(key);
     if (!pool || pool.length === 0) return false;
-    const idx = Math.abs(this.vocalSeq++) % pool.length;
+    const lastIdx = this.lastSfxIdxByFolder.get(key) ?? -1;
+    const idx = pickRandomIndexAntiRepeat(pool.length, lastIdx);
+    if (idx < 0) return false;
+    this.lastSfxIdxByFolder.set(key, idx);
     const buf = pool[idx];
     const now = this.ctx.currentTime;
     const bus = this.sfxGainNode ?? this.masterGain;
@@ -260,11 +321,29 @@ export class StudioAudioEngine {
       this.sendEcho(gain, opts?.echoMix ?? 0.18);
     }
     this.activeVocalVoices += 1;
-    src.onended = () => {
+    let released = false;
+    const releaseVoice = () => {
+      if (released) return;
+      released = true;
       this.activeVocalVoices = Math.max(0, this.activeVocalVoices - 1);
     };
+    src.onended = releaseVoice;
+    // Safety fallback so a stalled decode/playback callback can never silence future screams
+    if (typeof window !== 'undefined') {
+      window.setTimeout(releaseVoice, Math.max(900, Math.round((buf.duration / Math.max(0.5, src.playbackRate.value)) * 1000) + 450));
+    }
     src.start(now);
     return true;
+  }
+
+  private playSfxFromFolders(
+    folders: readonly string[],
+    opts?: { gain?: number; rateMin?: number; rateMax?: number; echoMix?: number },
+  ): boolean {
+    for (const folder of folders) {
+      if (this.playAiBuffer(folder, opts)) return true;
+    }
+    return false;
   }
 
   private connectMusicElementToGraph(el: HTMLAudioElement): void {
@@ -285,13 +364,55 @@ export class StudioAudioEngine {
 
   /**
    * Returns live audio tracks capturing the full mixed studio audio graph
-   * (engine, SFX, chimes, fireworks, birthday song, ambient, local playlist music)
-   * for muxing into MediaRecorder WebM streams.
+   * (engine, SFX, screams, chimes, fireworks, birthday song, ambient, local playlist music)
+   * for muxing into MediaRecorder MP4/WebM streams.
    */
   public getRecordingAudioTracks(): MediaStreamTrack[] {
     this.unlock();
+    if (this.ctx && this.ctx.state !== 'running') {
+      void this.ctx.resume().catch(() => {});
+    }
     if (!this.recordDest) return [];
     return this.recordDest.stream.getAudioTracks().filter((t) => t.readyState === 'live');
+  }
+
+  /**
+   * Engages a sub-audible keepalive signal on the recording tap while MediaRecorder runs
+   * so Chromium/Firefox never collapse or drop the audio track during brief quiet moments.
+   */
+  public setRecordingActive(active: boolean): void {
+    if (active) {
+      this.unlock();
+      if (this.getAiSfxCount() === 0) {
+        void this.loadAiSfxPack(false);
+      }
+      if (this.ctx && this.recordDest && !this.recordKeepaliveOsc) {
+        try {
+          const osc = this.ctx.createOscillator();
+          const g = this.ctx.createGain();
+          osc.type = 'sine';
+          osc.frequency.value = 18;
+          g.gain.value = 0.00004; // completely inaudible, keeps Opus/AAC frames alive
+          osc.connect(g);
+          g.connect(this.recordDest);
+          osc.start();
+          this.recordKeepaliveOsc = osc;
+          this.recordKeepaliveGain = g;
+        } catch {
+          // ignore
+        }
+      }
+    } else if (this.recordKeepaliveOsc) {
+      try {
+        this.recordKeepaliveOsc.stop();
+        this.recordKeepaliveOsc.disconnect();
+        this.recordKeepaliveGain?.disconnect();
+      } catch {
+        // ignore
+      }
+      this.recordKeepaliveOsc = null;
+      this.recordKeepaliveGain = null;
+    }
   }
 
   public setMuted(muted: boolean): void {
@@ -616,11 +737,17 @@ export class StudioAudioEngine {
     const s = Math.max(0.25, Math.min(1, strength));
     const vol = s * this.sfxVol * this.getDuckFactor();
     this.triggerSubKick(155 * (0.9 + Math.random() * 0.2), 28, 0.24, Math.min(0.68, 0.56 * vol), 34);
+    if (this.playSfxFromFolders(['kendaraan/benturan'], { gain: 0.78 * s, rateMin: 0.92, rateMax: 1.08, echoMix: 0.14 })) {
+      return;
+    }
     this.triggerNoiseBurst('bandpass', 1100 + s * 600, 260, 1.0, 0.14, 0.38 * vol, 0.14, 24);
   }
 
   public playGateDing(): void {
     if (!this.started || !this.ctx || !this.masterGain || this.muted) return;
+    if (this.playSfxFromFolders(['dunia/gerbang'], { gain: 0.76, rateMin: 0.96, rateMax: 1.04, echoMix: 0.16 })) {
+      return;
+    }
     const now = this.ctx.currentTime;
     const bus = this.sfxGainNode ?? this.masterGain;
     const notes = [587.33, 880]; // D5 -> A5 bright punchy chime
@@ -678,6 +805,9 @@ export class StudioAudioEngine {
 
   public playTrampolineBoing(): void {
     if (!this.started || !this.ctx || !this.masterGain || this.muted) return;
+    if (this.playSfxFromFolders(['dunia/trampolin'], { gain: 0.85, rateMin: 0.95, rateMax: 1.08, echoMix: 0.18 })) {
+      return;
+    }
     const now = this.ctx.currentTime;
     const bus = this.sfxGainNode ?? this.masterGain;
     const osc = this.ctx.createOscillator();
@@ -699,6 +829,10 @@ export class StudioAudioEngine {
 
   public playDominoClack(chainStep = 0): void {
     if (!this.started || !this.ctx || !this.masterGain || this.muted) return;
+    const semitoneRate = Math.min(1.5, Math.pow(2, Math.min(12, Math.max(0, chainStep)) / 24));
+    if (this.playSfxFromFolders(['dunia/domino'], { gain: 0.72, rateMin: semitoneRate * 0.97, rateMax: semitoneRate * 1.03, echoMix: 0.12 })) {
+      return;
+    }
     const now = this.ctx.currentTime;
     const bus = this.sfxGainNode ?? this.masterGain;
     const osc = this.ctx.createOscillator();
@@ -720,6 +854,9 @@ export class StudioAudioEngine {
 
   public playSwingGateWhoosh(): void {
     if (!this.started || !this.ctx || !this.masterGain || this.muted) return;
+    if (this.playSfxFromFolders(['dunia/gerbang'], { gain: 0.65, rateMin: 0.9, rateMax: 1.08, echoMix: 0.14 })) {
+      return;
+    }
     const now = this.ctx.currentTime;
     const osc = this.ctx.createOscillator();
     const gain = this.ctx.createGain();
@@ -769,10 +906,22 @@ export class StudioAudioEngine {
     const vol = s * this.sfxVol * this.getDuckFactor();
     // Heavy chassis sub slam
     this.triggerSubKick(125, 24, 0.34, 0.72 * vol, 44);
-    // Metallic crunch burst
-    this.triggerNoiseBurst('bandpass', 980 + s * 650, 210, 0.9, 0.28, 0.56 * vol, 0.22, 36);
-    // Crisp glass/panel snap transient
-    this.triggerNoiseBurst('highpass', 2600, 900, 0.8, 0.1, 0.3 * vol, 0.12, 0);
+    const isHeavyVehicle = this.currentClass === 'truck' || this.currentClass === 'tractor';
+    const crashFolders = isHeavyVehicle
+      ? ['kendaraan/tabrakan_truk', 'kendaraan/tabrakan_mobil']
+      : ['kendaraan/tabrakan_mobil'];
+    const playedFolderCrash = this.playSfxFromFolders(crashFolders, {
+      gain: Math.min(1.0, 0.88 * s + 0.12),
+      rateMin: 0.92,
+      rateMax: 1.06,
+      echoMix: 0.18,
+    });
+    if (!playedFolderCrash) {
+      // Metallic crunch burst
+      this.triggerNoiseBurst('bandpass', 980 + s * 650, 210, 0.9, 0.28, 0.56 * vol, 0.22, 36);
+      // Crisp glass/panel snap transient
+      this.triggerNoiseBurst('highpass', 2600, 900, 0.8, 0.1, 0.3 * vol, 0.12, 0);
+    }
     // Auto-trigger real Gemini AI human reaction on heavy crashes (recorded into Shorts!)
     if (s >= 0.55 && shouldTriggerCooldown(this.lastAutoCrashReactAt, now, 2.1)) {
       this.lastAutoCrashReactAt = now;
@@ -799,9 +948,16 @@ export class StudioAudioEngine {
     if (!shouldTriggerCooldown(lastAt, now, minGap)) return;
     if (!opts?.priority && this.activeVocalVoices >= 2) return;
 
-    // Prefer genuine Gemini AI generated WAV clip from public/sfx/
+    // Prefer genuine folder-based audio clips from public/sfx/aksi/<folder>/
+    const reactionFolders =
+      kind === 'blast'
+        ? ['aksi/reaksi_ledakan', 'aksi/teriakan']
+        : kind === 'animal'
+          ? []
+          : [kind];
     if (
-      this.playAiBuffer(kind, {
+      reactionFolders.length > 0 &&
+      this.playSfxFromFolders(reactionFolders, {
         gain: (kind === 'blast' || kind === 'rage' ? 0.92 : 0.86) * distScale,
         rateMin: kind === 'rage' ? 0.9 : 0.95,
         rateMax: kind === 'scream' || kind === 'yelp' ? 1.09 : 1.05,
@@ -814,12 +970,6 @@ export class StudioAudioEngine {
     }
 
     if (kind === 'blast') {
-      // Fall back to scream/rage WAV if blast clip not present yet
-      if (this.playAiBuffer('scream', { gain: 0.88 * distScale, echoMix: 0.24 })) {
-        this.lastVocalAtByKind[kind] = now;
-        this.lastScreamAt = now;
-        return;
-      }
       return;
     }
 
@@ -1050,6 +1200,16 @@ export class StudioAudioEngine {
 
     const letter = normalizeAlphabetLetter(rawLetter);
     this.playEduChime(getLetterNoteFreq(letter));
+    if (
+      this.playSfxFromFolders([buildLetterSfxKey(letter, lang)], {
+        gain: 0.96,
+        rateMin: 0.98,
+        rateMax: 1.02,
+        echoMix: 0.08,
+      })
+    ) {
+      return;
+    }
     this.speakEdu(letter, lang);
   }
 
@@ -1094,15 +1254,24 @@ export class StudioAudioEngine {
    * Speaks the English geometric shape name ("Triangle", "Sphere", "Cube", "Star", etc.)
    * layered with a tuned xylophone chime for global kids education.
    */
-  public playShapeVoice(rawShape: string): void {
+  public playShapeVoice(rawShape: string, lang: 'en' | 'id' = 'en'): void {
     if (this.muted) return;
     const nowMs = performance.now();
     if (nowMs - this.lastLetterVoiceAt < 260) return;
     this.lastLetterVoiceAt = nowMs;
 
     const label = getShapeLabel(rawShape);
+    const shapeId = normalizeShapeKind(rawShape);
     this.playEduChime(getShapeNoteFreq(rawShape));
-    this.speakEdu(label, 'en');
+    if (
+      this.playSfxFromFolders(
+        [buildShapeSfxKey(shapeId, lang), buildShapeSfxKey(shapeId, 'en')],
+        { gain: 0.96, rateMin: 0.98, rateMax: 1.02, echoMix: 0.08 },
+      )
+    ) {
+      return;
+    }
+    this.speakEdu(label, lang);
   }
 
   /** Speaks numbers 1–20 ("One".."Twenty" or "Satu".."Dua Puluh") with tuned marimba chime. */
@@ -1114,18 +1283,41 @@ export class StudioAudioEngine {
 
     const n = normalizeNumberValue(rawNum);
     this.playEduChime(getNumberNoteFreq(n));
+    if (
+      this.playSfxFromFolders([buildNumberSfxKey(n, lang)], {
+        gain: 0.96,
+        rateMin: 0.98,
+        rateMax: 1.02,
+        echoMix: 0.08,
+      })
+    ) {
+      return;
+    }
     this.speakEdu(lang === 'id' ? getNumberWordId(n) : getNumberWordEn(n), lang);
   }
 
-  /** Plays educational animal chime + expressive Web Audio animal shriek (100% recorded in Shorts). */
+  /** Plays educational animal chime + folder clip (if present) or Web Audio shriek (100% recorded in Shorts). */
   public playAnimalVoice(assetId: string, lang: 'en' | 'id' = 'en'): void {
     if (this.muted) return;
     const info = getAnimalEduInfo(assetId);
     if (!info) {
+      if (this.playSfxFromFolders([buildAnimalSfxKey(assetId)], { gain: 0.94, echoMix: 0.14 })) {
+        return;
+      }
       this.playVocalReaction('animal', { priority: true });
       return;
     }
     this.playEduChime(info.pitchHz * 1.5);
+    if (
+      this.playSfxFromFolders([buildAnimalSfxKey(info.assetId)], {
+        gain: 0.95,
+        rateMin: 0.96,
+        rateMax: 1.04,
+        echoMix: 0.12,
+      })
+    ) {
+      return;
+    }
     this.playVocalReaction('animal', { priority: true, distanceScale: 0.78 });
     this.speakEdu(lang === 'id' ? info.voiceLineId : info.voiceLineEn, lang);
   }
@@ -1139,6 +1331,9 @@ export class StudioAudioEngine {
   /** Sparkly rising arpeggio for Color Tunnel / Car Wash repaint events. */
   public playTunnelWashChime(): void {
     if (!this.started || !this.ctx || !this.masterGain || this.muted) return;
+    if (this.playSfxFromFolders(['dunia/cuci_mobil'], { gain: 0.86, rateMin: 0.96, rateMax: 1.04, echoMix: 0.2 })) {
+      return;
+    }
     const now = this.ctx.currentTime;
     const bus = this.sfxGainNode ?? this.masterGain;
     const freqs = [523.25, 659.25, 783.99, 987.77, 1318.5];
@@ -1185,7 +1380,9 @@ export class StudioAudioEngine {
       osc.stop(now + i * 0.07 + 0.52);
       over.stop(now + i * 0.07 + 0.52);
     });
-    this.playVocalReaction('cheer', { priority: true, distanceScale: 0.78 });
+    if (!this.playSfxFromFolders(['edu/pujian_id', 'edu/pujian_en'], { gain: 0.9, echoMix: 0.14 })) {
+      this.playVocalReaction('cheer', { priority: true, distanceScale: 0.78 });
+    }
   }
 
   /** #29 Multi-language global TTS speech with music auto-ducking. */
@@ -1234,6 +1431,14 @@ export class StudioAudioEngine {
     this.lastLetterVoiceAt = nowMs;
     const info = getPhonicsInfo(rawLetter);
     this.playEduChime(getLetterNoteFreq(info.letter));
+    if (
+      this.playSfxFromFolders(
+        [`edu/phonics_en/${info.letter}`, buildLetterSfxKey(info.letter, 'en')],
+        { gain: 0.96, rateMin: 0.98, rateMax: 1.02, echoMix: 0.08 },
+      )
+    ) {
+      return;
+    }
     this.playGlobalSpeech(info.speechLine, langCode === 'id' ? 'en' : langCode);
   }
 
@@ -1257,7 +1462,9 @@ export class StudioAudioEngine {
       osc.start(now + idx * 0.06);
       osc.stop(now + idx * 0.06 + 0.46);
     });
-    this.playVocalReaction('cheer', { priority: true, distanceScale: 0.72 });
+    if (!this.playSfxFromFolders(['edu/pujian_id', 'edu/pujian_en'], { gain: 0.88, echoMix: 0.14 })) {
+      this.playVocalReaction('cheer', { priority: true, distanceScale: 0.72 });
+    }
   }
 
   /** #24 Ascending marimba pop chime for Counting Physics Drop (1 → 20). */
@@ -1280,9 +1487,12 @@ export class StudioAudioEngine {
     osc.stop(now + 0.3);
   }
 
-  /** #33 Cheerful short "Happy Birthday" Web Audio melody. */
+  /** #33 Cheerful short "Happy Birthday" Web Audio melody or folder audio clip. */
   public playBirthdaySongChime(): void {
     if (!this.started || !this.ctx || !this.masterGain || this.muted) return;
+    if (this.playSfxFromFolders(['edu/ultah_en', 'edu/ultah_id'], { gain: 0.9, rateMin: 0.99, rateMax: 1.01, echoMix: 0.14 })) {
+      return;
+    }
     const now = this.ctx.currentTime;
     const bus = this.sfxGainNode ?? this.masterGain;
     const melody: [number, number][] = [
@@ -1308,9 +1518,12 @@ export class StudioAudioEngine {
     }
   }
 
-  /** Synthesized booming sky firework burst & crackle for Birthday Finale. */
+  /** Synthesized booming sky firework burst & crackle (or folder audio clip) for Birthday Finale. */
   public playFireworkBurst(): void {
     if (!this.started || !this.ctx || !this.masterGain || this.muted) return;
+    if (this.playSfxFromFolders(['dunia/kembang_api'], { gain: 0.9, rateMin: 0.94, rateMax: 1.06, echoMix: 0.26 })) {
+      return;
+    }
     const now = this.ctx.currentTime;
     const bus = this.sfxGainNode ?? this.masterGain;
     const vol = this.sfxVol * this.getDuckFactor();
@@ -1381,10 +1594,18 @@ export class StudioAudioEngine {
     sub.start(now);
     sub.stop(now + 0.68);
 
-    // Layer 2: Supersonic initial blast crack
-    this.triggerNoiseBurst('highpass', 1100, 260, 0.7, 0.16, 0.62 * s, 0.24, 34);
-    // Layer 3: Roaring debris rumble tail
-    this.triggerNoiseBurst('lowpass', 2100, 150, 0.9, 0.74, 0.68 * s, 0.34, 42);
+    const playedFolderBoom = this.playSfxFromFolders(['aksi/ledakan'], {
+      gain: Math.min(1.0, 0.95 * distScale * voiceAtten + 0.1),
+      rateMin: 0.91,
+      rateMax: 1.06,
+      echoMix: 0.26,
+    });
+    if (!playedFolderBoom) {
+      // Layer 2: Supersonic initial blast crack
+      this.triggerNoiseBurst('highpass', 1100, 260, 0.7, 0.16, 0.62 * s, 0.24, 34);
+      // Layer 3: Roaring debris rumble tail
+      this.triggerNoiseBurst('lowpass', 2100, 150, 0.9, 0.74, 0.68 * s, 0.34, 42);
+    }
 
     // Auto-trigger real Gemini AI blast/scream reaction on big explosions (no manual click needed!)
     if (strength >= 0.62 && distScale >= 0.42 && shouldTriggerCooldown(this.lastAutoExplodeReactAt, now, 2.3)) {
@@ -1414,6 +1635,9 @@ export class StudioAudioEngine {
   /** Alternating kids-safe emergency siren pulse for police car, fire truck, and ambulance. */
   public playSirenPulse(kind: 'police_car' | 'fire_truck' | 'ambulance' = 'police_car'): void {
     if (!this.started || !this.ctx || !this.masterGain || this.muted) return;
+    if (this.playSfxFromFolders(['kendaraan/sirene'], { gain: 0.68, rateMin: 0.96, rateMax: 1.04, echoMix: 0.14 })) {
+      return;
+    }
     const now = this.ctx.currentTime;
     const osc = this.ctx.createOscillator();
     const gain = this.ctx.createGain();
@@ -1438,6 +1662,9 @@ export class StudioAudioEngine {
     const now = this.ctx.currentTime;
     if (now - this.lastWaterSfxAt < 0.16) return;
     this.lastWaterSfxAt = now;
+    if (this.playSfxFromFolders(['kendaraan/semprot_air'], { gain: 0.62, rateMin: 0.95, rateMax: 1.08, echoMix: 0.12 })) {
+      return;
+    }
     const bufLen = Math.floor(this.ctx.sampleRate * 0.18);
     const buf = this.ctx.createBuffer(1, bufLen, this.ctx.sampleRate);
     const ch = buf.getChannelData(0);
@@ -1463,6 +1690,9 @@ export class StudioAudioEngine {
   /** Thunderous rolling sky rumble during lightning strikes. */
   public playThunder(): void {
     if (!this.started || !this.ctx || !this.masterGain || this.muted) return;
+    if (this.playSfxFromFolders(['dunia/petir'], { gain: 0.96, rateMin: 0.9, rateMax: 1.05, echoMix: 0.34 })) {
+      return;
+    }
     const vol = this.sfxVol * this.getDuckFactor();
     this.triggerSubKick(92, 22, 1.1, 0.72 * vol, 32);
     this.triggerNoiseBurst('highpass', 1400, 320, 0.7, 0.22, 0.44 * vol, 0.34, 24);
@@ -1501,6 +1731,19 @@ export class StudioAudioEngine {
       spec.subGain * vol * 0.78,
       Math.min(44, spec.driveAmount),
     );
+
+    // If user dropped real weapon audio clips in public/sfx/aksi/tembakan/**, play random anti-repeat clip!
+    if (
+      this.playSfxFromFolders(getWeaponSfxFolderCandidates(kind), {
+        gain: Math.min(1.0, 0.88 * distScale * voiceAtten + 0.08),
+        rateMin: 0.94,
+        rateMax: 1.07,
+        echoMix: spec.echoMix,
+      })
+    ) {
+      this.activeWeaponVoices = Math.max(0, this.activeWeaponVoices - 1);
+      return;
+    }
 
     // Layer 2: Sharp noise transient crack / blast whoosh
     this.triggerNoiseBurst(
@@ -1580,14 +1823,13 @@ export class StudioAudioEngine {
   }
 
   public attachMusicElement(el: HTMLAudioElement | null): void {
+    if (!el) return; // Ignore transient React ref cleanups so music stays attached across re-renders
     this.musicEl = el;
-    if (el) {
-      if (this.started) {
-        this.connectMusicElementToGraph(el);
-      } else {
-        el.muted = this.muted;
-        el.volume = clampVolumeUnit(this.musicVol * this.musicFade);
-      }
+    if (this.started) {
+      this.connectMusicElementToGraph(el);
+    } else {
+      el.muted = this.muted;
+      el.volume = clampVolumeUnit(this.musicVol * this.musicFade);
     }
   }
 
@@ -1609,6 +1851,12 @@ export class StudioAudioEngine {
         break;
       case 'letter':
         this.playEduChime(getLetterNoteFreq('A'));
+        this.playSfxFromFolders([buildLetterSfxKey('A', 'id'), buildLetterSfxKey('A', 'en')], {
+          gain: 0.96,
+          rateMin: 0.99,
+          rateMax: 1.01,
+          echoMix: 0.08,
+        });
         break;
       default:
         this.playVocalReaction(kind, { priority: true, distanceScale: 1 });
@@ -1667,26 +1915,29 @@ export interface RecordMimeSelection {
   fellBack: boolean;
 }
 
-/** Ordered MediaRecorder MIME candidates prioritizing genuine Canva-ready MP4 H.264/AAC first */
-export function getRecordMimeCandidates(preferredFormat: 'mp4' | 'webm'): string[] {
-  const mp4Candidates = [
+/** Ordered MediaRecorder MIME candidates prioritizing codecs WITH audio tracks whenever audio is present */
+export function getRecordMimeCandidates(preferredFormat: 'mp4' | 'webm', hasAudio = true): string[] {
+  const mp4WithAudio = [
     'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
     'video/mp4;codecs=avc1.4D401F,mp4a.40.2',
     'video/mp4;codecs=avc1.640028,mp4a.40.2',
     'video/mp4;codecs=avc1.42001E,mp4a.40.2',
     'video/mp4;codecs=avc1,mp4a.40.2',
     'video/mp4;codecs=avc1,opus',
-    'video/mp4;codecs=avc1',
     'video/mp4;codecs=vp9,opus',
-    'video/mp4',
   ];
-  const webmCandidates = [
-    'video/webm;codecs=vp9,opus',
-    'video/webm;codecs=vp8,opus',
-    'video/webm;codecs=vp9',
-    'video/webm',
-  ];
-  return preferredFormat === 'mp4' ? [...mp4Candidates, ...webmCandidates] : [...webmCandidates];
+  const mp4VideoOnly = ['video/mp4;codecs=avc1', 'video/mp4'];
+  const webmWithAudio = ['video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus'];
+  const webmVideoOnly = ['video/webm;codecs=vp9', 'video/webm'];
+
+  if (preferredFormat === 'mp4') {
+    return hasAudio
+      ? [...mp4WithAudio, ...webmWithAudio, ...mp4VideoOnly, ...webmVideoOnly]
+      : [...mp4WithAudio, ...mp4VideoOnly, ...webmWithAudio, ...webmVideoOnly];
+  }
+  return hasAudio
+    ? [...webmWithAudio, ...webmVideoOnly]
+    : [...webmWithAudio, ...webmVideoOnly];
 }
 
 /**
@@ -1696,8 +1947,9 @@ export function getRecordMimeCandidates(preferredFormat: 'mp4' | 'webm'): string
 export function pickRecordMimeTypeForFormat(
   isSupported: (mime: string) => boolean,
   preferredFormat: 'mp4' | 'webm',
+  hasAudio = true,
 ): RecordMimeSelection {
-  const candidates = getRecordMimeCandidates(preferredFormat);
+  const candidates = getRecordMimeCandidates(preferredFormat, hasAudio);
   for (const mime of candidates) {
     if (isSupported(mime)) {
       const actualFormat: 'mp4' | 'webm' = mime.startsWith('video/mp4') ? 'mp4' : 'webm';

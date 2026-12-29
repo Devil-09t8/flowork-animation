@@ -8,10 +8,10 @@
 
 - **Total ukuran kode `src/`:** ~35.736 baris (`src/App.tsx`, `src/components/`, `src/engine/`, `src/sim/`)
 - **Plugin Modular:** **53** objek (`src/objects/*.ts`) + **13** peta (`9` standar + `4` preset YouTube Kids Live di `src/maps/*.ts`)
-- **Unit Test:** **19** file `*.test.ts` (`node:test` + `tsx`)
+- **Unit Test:** **20** file `*.test.ts` (`node:test` + `tsx`)
 - **Framework:** React 19 + TypeScript + Vite 8 + Tailwind CSS v4 + `lucide-react`
 - **3D & Asset:** Three.js (`^0.188.0`), `GLTFLoader`, `OBJLoader`, `FBXLoader`, `JSZip`, procedural `CanvasTexture`, `RealisticVfxSystem`, `WeaponVisualSystem`
-- **Audio:** Web Audio API sintetis + Web Speech API (`speechSynthesis`) + *auto-ducking*
+- **Audio:** Web Audio API multi-layer (`sub + noise + drive + echo`) + **13 file WAV AI Gemini (`public/sfx/`)** + Web Speech API (`speechSynthesis`, *sedang dimigrasikan ke folder audio agar ikut terekam*) + *auto-ducking* non-crushing
 - **PWA:** `vite-plugin-pwa` (Workbox *autoUpdate*, ikon maskable, Apple Touch Icon, banner offline)
 - **Penyimpanan Lokal:** `localStorage` & `IndexedDB` (belum ada database cloud / backend)
 - **Komunikasi Antar Tab:** `BroadcastChannel` untuk `#operator` (belum ada WebSocket lintas perangkat)
@@ -232,6 +232,7 @@ Berisi 6 tab terintegrasi: **`Edukasi`**, **`Cerita & Pesta`**, **`Shorts & Scri
 - **3 Preset Audio:** `fokus_ejaan` (Fokus Ejaan), `musik_ceria` (Musik Ceria), `balap_realistis` (Balap Realistis) — semuanya dengan *auto-ducking*.
 - **Folder Musik Latar Otomatis (`public/music/`, `scripts/sync-music.mjs`, `musicLibrary.ts`) + Upload Lokal:** Taruh `.mp3`/`.ogg`/`.wav`/`.m4a`/`.aac`/`.flac`/`.webm` ke `public/music/` agar otomatis terdeteksi di daftar lagu (termasuk tombol **Scan Ulang** live tanpa restart server saat dev & auto-index saat build). Mendukung Play/Pause, Next/Prev, Shuffle, **Loop Otomatis (1 Lagu / Semua)**, Crossfade (`0–4 dtk`), serta badge `FOLDER` vs `UPLOAD`.
 - **Mixer Persen Independen Musik vs Game (`musicBus` & `masterGain`):** Slider **Volume Musik (%)** dan **Volume Game Total (%)** terpisah penuh (ditambah sub-slider `Mesin`, `Efek & Klakson`, `Suasana Angin`). Keduanya bermuara ke `limiter → recordDest` sehingga **musik & suara game selalu ikut masuk rekaman video (`MP4`/`WebM`) sesuai rasio persennya** baik untuk **Mode Shorts (`9:16`)** maupun **YouTube Normal (`16:9`)** (dilengkapi toggle **Auto-putar saat rekam**). *(Berbeda dengan `speechSynthesis` TTS yang melewati OS dan tetap tidak masuk `MediaRecorder`.)*
+- **Suara Folder Auto-Detect & Random (`public/sfx/`, `scripts/sync-sfx.mjs`, `src/sim/sfxLibrary.ts`, `LISTVOICE.md`):** Struktur **1 jenis = 1 folder** (aksi, tembakan, kendaraan/truk, dunia, edukasi `huruf_id/A..Z`, `huruf_en/A..Z`, `phonics_en/A..Z`, `angka_id/1..20`, `angka_en/1..20`, `bentuk`, `warna`, `hewan`, `pujian`, `ultah`) telah aktif dengan deteksi otomatis rekursif (`/sfx/manifest.json` v2 + tombol **Scan Ulang SFX** live di dev & desktop server), pemutaran **random anti-ulang**, migrasi 13 WAV Gemini AI ke `aksi/*`, dan **auto-bypass TTS browser** (`speechSynthesis`) saat folder terkait sudah berisi file audio — 100% masuk rekaman Short/YT. *(Pemetaan event lengkap tersedia di `AUDIO_MAP.md`.)*
 
 ### B. Perekam Video & Compositor Overlay (`audio.ts`, `recordOverlays.ts`, `pluggable.ts`)
 - **Resolusi:** `1080p`, `2k`, `4k`.
@@ -262,12 +263,13 @@ Berisi 6 tab terintegrasi: **`Edukasi`**, **`Cerita & Pesta`**, **`Shorts & Scri
 
 ---
 
-## 12. Daftar 19 File Unit Test
+## 12. Daftar 21 File Unit Test
 - `src/engine/audio.test.ts`
 - `src/engine/recordOverlays.test.ts`
 - `src/sim/battle.test.ts`
 - `src/sim/battleHud.test.ts`
 - `src/sim/battleV4.test.ts`
+- `src/sim/battleVoices.test.ts`
 - `src/sim/carwash.test.ts`
 - `src/sim/edu.test.ts`
 - `src/sim/musicLibrary.test.ts`
@@ -276,6 +278,7 @@ Berisi 6 tab terintegrasi: **`Edukasi`**, **`Cerita & Pesta`**, **`Shorts & Scri
 - `src/sim/pluggable.test.ts`
 - `src/sim/plugins.test.ts`
 - `src/sim/realism.test.ts`
+- `src/sim/sfxLibrary.test.ts`
 - `src/sim/spelling.test.ts`
 - `src/sim/storage.test.ts`
 - `src/sim/studioPro.test.ts`
@@ -289,7 +292,7 @@ Berisi 6 tab terintegrasi: **`Edukasi`**, **`Cerita & Pesta`**, **`Shorts & Scri
 
 Ini fitur/kapabilitas yang **terverifikasi belum ada** di kode saat ini:
 1. **Integrasi AI Server-Side (`@google/genai` + `server.ts`):** Dependensi sudah terpasang, tetapi belum ada route API Express maupun fitur AI (mis. generator skenario Rescue/cerita, generator daftar kata bertema, optimasi judul/hook YouTube AI, atau generator `DirectorScript`).
-2. **TTS Neural / Audio Narasi Berkualitas Tinggi:** Saat ini suara ejaan & kata masih 100% memakai `window.speechSynthesis` bawaan OS/browser (suara & kualitas berbeda-beda tiap perangkat).
+2. **Pengisian Klip Audio untuk Folder Kosong (`LISTVOICE.md`):** Infrastruktur folder, scanner otomatis rekursif, random anti-ulang, dan bypass TTS sudah aktif (13 WAV Gemini AI terpasang di 5 folder `aksi/*`). Sisa folder (tembakan, kendaraan/truk, dunia, edukasi `A–Z`, `1–20`, bentuk, warna, hewan, pujian) tinggal diisi file `.wav`/`.mp3`/`.ogg` agar seluruh TTS tergantikan audio rekaman.
 3. **Relay YouTube Live Chat Real-Time:** Saat ini `Live Chat Queue` baru berbasis *quick-paste* manual moderator (`parseLiveChatCommands`) dan `#operator` memakai `BroadcastChannel` (hanya 1 browser). Belum ada backend polling/WebSocket untuk baca chat YouTube otomatis maupun kontrol operator dari HP/perangkat lain.
 4. **Cloud Sync / Database / Akun (Firebase/SQL):** Semua slot peta, playlist, branding, aset IndexedDB, dan rekor masih tersimpan lokal di browser. Belum ada sinkronisasi lintas perangkat atau leaderboard publik.
 5. **Visual Timeline Editor untuk `DirectorScript`:** `DirectorScript (.json)` sudah bisa direkam & diputar ulang, tetapi belum ada UI editor timeline visual (drag-and-drop urutan kamera, cuaca, event, teks, durasi).

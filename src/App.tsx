@@ -447,7 +447,15 @@ export default function App() {
   const [musicTracks, setMusicTracks] = useState<MusicTrackItem[]>([]);
   const [activeTrackIdx, setActiveTrackIdx] = useState<number>(-1);
   const [musicPlaying, setMusicPlaying] = useState(false);
+  const musicPlayingRef = useRef(false);
+  musicPlayingRef.current = musicPlaying;
+  const userPausedMusicRef = useRef(false);
   const [rescanningMusic, setRescanningMusic] = useState(false);
+  const [sfxStats, setSfxStats] = useState<{ totalFiles: number; folderCount: number }>({
+    totalFiles: 0,
+    folderCount: 0,
+  });
+  const [rescanningSfx, setRescanningSfx] = useState(false);
   const musicTracksRef = useRef<MusicTrackItem[]>([]);
   musicTracksRef.current = musicTracks;
   const activeTrackIdxRef = useRef<number>(-1);
@@ -1331,21 +1339,77 @@ export default function App() {
     }
   }, [showToast]);
 
+  const handleRescanSfxFolder = useCallback(async () => {
+    setRescanningSfx(true);
+    try {
+      const stats = await audioEngine.rescanSfxFolders();
+      setSfxStats(stats);
+      showToast(
+        stats.totalFiles > 0
+          ? `Terdeteksi ${stats.totalFiles} audio SFX di ${stats.folderCount} folder public/sfx/.`
+          : 'Folder public/sfx/ belum berisi file audio.',
+      );
+    } finally {
+      setRescanningSfx(false);
+    }
+  }, [audioEngine, showToast]);
+
   useEffect(() => {
     void handleRescanMusicFolder(true);
+    // Fetch initial public/sfx/manifest.json counts cleanly without requiring an audio unlock click first
+    fetch('/sfx/manifest.json', { cache: 'no-store' })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((raw) => {
+        if (!raw || typeof raw !== 'object') return;
+        const obj = raw as { totalFiles?: unknown; folders?: Record<string, unknown> };
+        const folders = obj.folders && typeof obj.folders === 'object' ? obj.folders : null;
+        if (folders) {
+          const folderCount = Object.values(folders).filter((v) => Array.isArray(v) && v.length > 0).length;
+          const totalFiles =
+            typeof obj.totalFiles === 'number'
+              ? obj.totalFiles
+              : Object.values(folders).reduce<number>((sum, v) => sum + (Array.isArray(v) ? v.length : 0), 0);
+          setSfxStats({ totalFiles, folderCount });
+        }
+      })
+      .catch(() => {
+        // Offline / ignored
+      });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  const attachMusicAudioRef = useCallback(
+    (el: HTMLAudioElement | null) => {
+      if (!el) return;
+      musicAudioRef.current = el;
+      audioEngine.attachMusicElement(el);
+    },
+    [audioEngine],
+  );
+
+  const restoreMusicAfterDownload = useCallback(() => {
+    if (userPausedMusicRef.current || !musicPlayingRef.current) return;
+    if (musicTracksRef.current.length === 0) return;
+    audioEngine.unlock();
+    audioEngine.setMusicFade(1);
+    const el = musicAudioRef.current;
+    if (el && el.paused && el.src) {
+      void el.play().catch(() => {});
+    }
+  }, [audioEngine]);
 
   const ensureMusicPlayingForRecording = useCallback(() => {
     audioEngine.unlock();
     if (!autoPlayMusicOnRecordRef.current) return;
     if (musicTracksRef.current.length === 0) return;
+    userPausedMusicRef.current = false;
     if (activeTrackIdxRef.current < 0) {
       setActiveTrackIdx(0);
     }
     setMusicPlaying(true);
+    audioEngine.setMusicFade(1);
     const el = musicAudioRef.current;
-    if (el && el.paused) {
+    if (el && el.paused && el.src) {
       void el.play().catch(() => {});
     }
   }, [audioEngine]);
@@ -1355,6 +1419,10 @@ export default function App() {
   useEffect(() => {
     const el = musicAudioRef.current;
     if (!el || activeTrackIdx < 0 || !musicPlaying) return;
+    const targetUrl = musicTracks[activeTrackIdx]?.url;
+    if (targetUrl && !el.src.endsWith(encodeURI(targetUrl)) && el.getAttribute('src') !== targetUrl) {
+      el.load();
+    }
     if (audioSettings.crossfadeSec <= 0.1) {
       audioEngine.setMusicFade(1);
       void el.play().catch(() => {});
@@ -1369,8 +1437,14 @@ export default function App() {
       audioEngine.setMusicFade(t);
       if (t >= 1) window.clearInterval(timer);
     }, 50);
-    return () => window.clearInterval(timer);
-  }, [activeTrackIdx, musicPlaying, audioSettings.crossfadeSec, audioEngine]);
+    return () => {
+      window.clearInterval(timer);
+      // Never leave music stranded at fade = 0 if a render/download interrupts the fade!
+      if (musicPlayingRef.current) {
+        audioEngine.setMusicFade(1);
+      }
+    };
+  }, [activeTrackIdx, musicPlaying, musicTracks, audioSettings.crossfadeSec, audioEngine]);
 
   const selectedObj = useMemo(
     () => objects.find((o) => o.id === selectedId) ?? null,
@@ -2913,6 +2987,7 @@ export default function App() {
   const handleNextTrack = useCallback(() => {
     if (musicTracks.length === 0) return;
     if (shouldAutoLoopSingleTrack(musicTracks.length, audioSettings.loopMusic)) {
+      userPausedMusicRef.current = false;
       const el = musicAudioRef.current;
       if (el) {
         el.currentTime = 0;
@@ -2922,6 +2997,7 @@ export default function App() {
       return;
     }
     if (audioSettings.shuffleMusic && musicTracks.length > 1) {
+      userPausedMusicRef.current = false;
       const next = Math.floor(Math.random() * musicTracks.length);
       setActiveTrackIdx(next === activeTrackIdx ? (next + 1) % musicTracks.length : next);
       setMusicPlaying(true);
@@ -2930,12 +3006,15 @@ export default function App() {
     const nextIdx = activeTrackIdx + 1;
     if (nextIdx >= musicTracks.length) {
       if (audioSettings.loopMusic) {
+        userPausedMusicRef.current = false;
         setActiveTrackIdx(0);
         setMusicPlaying(true);
       } else {
+        userPausedMusicRef.current = true;
         setMusicPlaying(false);
       }
     } else {
+      userPausedMusicRef.current = false;
       setActiveTrackIdx(nextIdx);
       setMusicPlaying(true);
     }
@@ -2943,6 +3022,7 @@ export default function App() {
 
   const handlePrevTrack = useCallback(() => {
     if (musicTracks.length === 0) return;
+    userPausedMusicRef.current = false;
     const prevIdx = (activeTrackIdx - 1 + musicTracks.length) % musicTracks.length;
     setActiveTrackIdx(prevIdx);
     setMusicPlaying(true);
@@ -2952,13 +3032,17 @@ export default function App() {
     const el = musicAudioRef.current;
     if (!el || activeTrackIdx < 0) return;
     if (musicPlaying) {
+      userPausedMusicRef.current = true;
       el.pause();
       setMusicPlaying(false);
     } else {
+      userPausedMusicRef.current = false;
+      audioEngine.unlock();
+      audioEngine.setMusicFade(1);
       void el.play().catch(() => {});
       setMusicPlaying(true);
     }
-  }, [activeTrackIdx, musicPlaying]);
+  }, [activeTrackIdx, musicPlaying, audioEngine]);
 
   const hideAllUiForLive = liveSettings.active || uiHidden;
   const nowPlayingTitle =
@@ -2981,12 +3065,23 @@ export default function App() {
     <div className="relative w-full h-full overflow-hidden bg-[#0b1017]">
       {/* Persistent Lifted Music Audio Element (routed through musicBus -> recordDest for Shorts & YT Normal) */}
       <audio
-        ref={(el) => {
-          musicAudioRef.current = el;
-          audioEngine.attachMusicElement(el);
-        }}
+        ref={attachMusicAudioRef}
         src={activeTrackIdx >= 0 ? musicTracks[activeTrackIdx]?.url : undefined}
         loop={shouldAutoLoopSingleTrack(musicTracks.length, audioSettings.loopMusic)}
+        onCanPlay={() => {
+          if (musicPlayingRef.current && !userPausedMusicRef.current) {
+            const el = musicAudioRef.current;
+            if (el && el.paused) {
+              void el.play().catch(() => {});
+            }
+          }
+        }}
+        onPause={() => {
+          // Recover automatically if browser/auto-download suspends the audio element without user pausing
+          if (musicPlayingRef.current && !userPausedMusicRef.current) {
+            window.setTimeout(() => restoreMusicAfterDownload(), 120);
+          }
+        }}
         onEnded={handleNextTrack}
         className="hidden"
       />
@@ -3057,7 +3152,11 @@ export default function App() {
               a.rel = 'noopener';
               document.body.appendChild(a);
               a.click();
-              a.remove();
+              window.setTimeout(() => a.remove(), 250);
+              // Keep background music & AudioContext alive after browser download completes
+              restoreMusicAfterDownload();
+              window.setTimeout(() => restoreMusicAfterDownload(), 350);
+              window.setTimeout(() => restoreMusicAfterDownload(), 1100);
             }
           };
           if (rawFrame) {
@@ -3769,6 +3868,7 @@ export default function App() {
             });
           }}
           onSelectTrack={(idx) => {
+            userPausedMusicRef.current = false;
             setActiveTrackIdx(idx);
             setMusicPlaying(true);
           }}
@@ -3776,6 +3876,9 @@ export default function App() {
           onNextTrack={handleNextTrack}
           onPrevTrack={handlePrevTrack}
           onTestSfx={(kind) => audioEngine.playSfxPreview(kind)}
+          sfxStats={sfxStats}
+          onRescanSfx={() => void handleRescanSfxFolder()}
+          rescanningSfx={rescanningSfx}
           onClose={() => setAudioOpen(false)}
         />
       )}

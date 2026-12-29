@@ -1,8 +1,18 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { GoogleGenAI } from '@google/genai';
+import { syncSfx } from './sync-sfx.mjs';
 
 const OUT_DIR = path.resolve('public/sfx');
+
+const CATEGORY_FOLDER_MAP = {
+  scream: 'aksi/teriakan',
+  groan: 'aksi/mengeluh',
+  rage: 'aksi/marah',
+  yelp: 'aksi/kaget',
+  cheer: 'aksi/sorak',
+  blast: 'aksi/reaksi_ledakan',
+};
 
 /**
  * Clean, monetization-safe, ultra-expressive dramatic human vocalizations
@@ -293,18 +303,18 @@ async function main() {
       })
     : null;
 
-  const manifest = {};
   for (const clip of VOCAL_CLIPS) {
+    const subfolder = CATEGORY_FOLDER_MAP[clip.category] || `aksi/${clip.category}`;
+    const folderDir = path.join(OUT_DIR, subfolder);
+    fs.mkdirSync(folderDir, { recursive: true });
     const fileName = `${clip.id}.wav`;
-    const outPath = path.join(OUT_DIR, fileName);
+    const outPath = path.join(folderDir, fileName);
     const exists = fs.existsSync(outPath) && fs.statSync(outPath).size > 2048;
     if (exists) {
-      if (!manifest[clip.category]) manifest[clip.category] = [];
-      manifest[clip.category].push(`/sfx/${fileName}`);
       continue;
     }
     if (!audioAi) continue;
-    process.stdout.write(`Generating ${fileName}... `);
+    process.stdout.write(`Generating ${subfolder}/${fileName}... `);
     try {
       const res = await generateWithRetry(audioAi, clip);
       const b64 = res?.output_audio?.data;
@@ -315,8 +325,6 @@ async function main() {
       const rawBuf = Buffer.from(b64, 'base64');
       const cleanBuf = trimAndNormalizeWav(rawBuf);
       fs.writeFileSync(outPath, cleanBuf);
-      if (!manifest[clip.category]) manifest[clip.category] = [];
-      manifest[clip.category].push(`/sfx/${fileName}`);
       console.log(`OK (${Math.round(cleanBuf.length / 1024)} KB)`);
     } catch (err) {
       console.log(`STOP (${err?.status || err?.message})`);
@@ -324,21 +332,10 @@ async function main() {
     }
   }
 
-  for (const k of Object.keys(manifest)) manifest[k].sort();
-  // Also include any already-saved wav files in case we broke early
-  for (const clip of VOCAL_CLIPS) {
-    const fileName = `${clip.id}.wav`;
-    const outPath = path.join(OUT_DIR, fileName);
-    if (fs.existsSync(outPath) && fs.statSync(outPath).size > 2048) {
-      if (!manifest[clip.category]) manifest[clip.category] = [];
-      const url = `/sfx/${fileName}`;
-      if (!manifest[clip.category].includes(url)) manifest[clip.category].push(url);
-    }
-  }
-  for (const k of Object.keys(manifest)) manifest[k].sort();
-  fs.writeFileSync(path.join(OUT_DIR, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n');
-  const total = Object.values(manifest).reduce((acc, list) => acc + list.length, 0);
-  console.log(`Done! manifest.json ready with ${total} real Gemini AI WAV clips.`);
+  const synced = syncSfx(path.resolve('.'), { ensureFolders: true });
+  console.log(
+    `Done! manifest.json v2 ready with ${synced.totalFiles} audio file(s) across ${synced.folderCount} folder(s).`,
+  );
 }
 
 main().catch((err) => {

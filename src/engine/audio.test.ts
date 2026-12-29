@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  getRecordMimeCandidates,
   pickRecordMimeType,
   pickRecordMimeTypeForFormat,
   resolveActiveEngineAudio,
@@ -34,6 +35,19 @@ test('pickRecordMimeTypeForFormat prefers Canva-ready MP4 H.264 and honestly rep
   );
   assert.equal(forcedWebm.format, 'webm');
   assert.equal(forcedWebm.fellBack, false);
+
+  // When audio is present, audio-bearing WebM Opus MUST be chosen over video-only MP4 avc1 so screams/music are recorded!
+  const withAudioOrder = getRecordMimeCandidates('mp4', true);
+  assert.ok(
+    withAudioOrder.indexOf('video/webm;codecs=vp9,opus') < withAudioOrder.indexOf('video/mp4;codecs=avc1'),
+    'audio-bearing codec must precede video-only mp4',
+  );
+  const avoidsSilentMp4 = pickRecordMimeTypeForFormat(
+    (m) => m === 'video/mp4;codecs=avc1' || m === 'video/webm;codecs=vp9,opus',
+    'mp4',
+    true,
+  );
+  assert.equal(avoidsSilentMp4.mimeType, 'video/webm;codecs=vp9,opus');
 });
 
 test('resolveActiveEngineAudio keeps engine active in Spelling, Auto-Track RUN, Rescue, and Manual modes', () => {

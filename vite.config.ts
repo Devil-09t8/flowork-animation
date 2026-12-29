@@ -6,6 +6,7 @@ import {defineConfig} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
 import {syncPlugins} from './scripts/sync-plugins.mjs';
 import {syncMusic} from './scripts/sync-music.mjs';
+import {syncSfx} from './scripts/sync-sfx.mjs';
 
 export default defineConfig(() => {
   return {
@@ -52,6 +53,38 @@ export default defineConfig(() => {
             if (file.endsWith('index.json') || file.toLowerCase().endsWith('readme.md')) return;
             if (file.startsWith(musicDir)) {
               syncMusic();
+            }
+          };
+          server.watcher.on('add', onChange);
+          server.watcher.on('unlink', onChange);
+        },
+      },
+      {
+        name: 'flow-sfx-registry',
+        buildStart(): void {
+          syncSfx();
+        },
+        configureServer(server): void {
+          syncSfx();
+          const sfxDir = path.resolve(__dirname, 'public/sfx');
+          // Re-scan public/sfx/** on every manifest fetch so Scan Ulang SFX works even with DISABLE_HMR=true
+          server.middlewares.use('/sfx/manifest.json', (_req, res) => {
+            const manifest = syncSfx();
+            res.statusCode = 200;
+            res.setHeader('Content-Type', 'application/json; charset=utf-8');
+            res.setHeader('Cache-Control', 'no-store');
+            res.end(
+              JSON.stringify({
+                version: 2,
+                totalFiles: manifest.totalFiles,
+                folders: manifest.folders,
+              }),
+            );
+          });
+          const onChange = (file: string): void => {
+            if (file.endsWith('manifest.json') || file.toLowerCase().endsWith('readme.md')) return;
+            if (file.startsWith(sfxDir)) {
+              syncSfx();
             }
           };
           server.watcher.on('add', onChange);
